@@ -11,6 +11,7 @@ using Rocket.Core;
 using Rocket.Unturned.Events;
 using Rocket.Unturned.Player;
 using SDG.Unturned;
+using Steamworks;
 using UnityEngine;
 using static DRustSystem.Component.KitComponent;
 using static DRustSystem.Component.UIComponent;
@@ -71,14 +72,24 @@ namespace DRustSystem.Modules.Kits
                                 isKitCooldown = true;
                             }
                         }
-                        EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_" + l, true);
-                        if (isKitCooldown)
+
+                        var conn = Provider.findTransportConnection(UP.CSteamID);
+
+                        if (!isKitAvailable)
                         {
-                            EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_info_" + l, GetTime(kitCooldown));
-                            continue;
+                            EffectManager.sendUIEffectText(config.IDKey, conn, true, $"menu_kits_items_item_{l}_info", "Недоступно");
+                            EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", false);
                         }
-                        EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_block_" + l, false);
-                        EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_info_" + l, "Получить");
+                        else if (isKitCooldown)
+                        {
+                            EffectManager.sendUIEffectText(config.IDKey, conn, true, $"menu_kits_items_item_{l}_info", "Доступно через: " + GetTime(kitCooldown));
+                            EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", false);
+                        }
+                        else
+                        {
+                            EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", true);
+                            EffectManager.sendUIEffectText(config.IDKey, conn, true, $"kitItem_info_{l}", "Получить");
+                        }
                     }
                 }
                 yield return new WaitForSeconds(1f);
@@ -90,7 +101,19 @@ namespace DRustSystem.Modules.Kits
             Task.Run(() => Plugin.Instance.DatabaseStorage.GetKitsAsync(player.CSteamID.m_SteamID));
         }
 
-        internal void OnConnectFinish(ulong playerid, List<PlayerKit> kits) => UnturnedPlayer.FromCSteamID(new Steamworks.CSteamID(playerid)).GetComponent<KitComponent>().kits = kits;
+        internal void OnConnectFinish(ulong playerid, List<PlayerKit> kits)
+        {
+            var up = UnturnedPlayer.FromCSteamID(new CSteamID(playerid));
+            if (up == null || up.Player == null) return;
+
+            // если у тебя есть диспетчер в главный поток — вызови через него;
+            // иначе хотя бы заверни в try/catch:
+            try
+            {
+                up.GetComponent<KitComponent>().kits = kits ?? new List<PlayerKit>();
+            }
+            catch { /* player could be gone */ }
+        }
 
         private void OnDisconnect(UnturnedPlayer player)
         {
@@ -99,7 +122,14 @@ namespace DRustSystem.Modules.Kits
 
         public void LoadKitUI(Player player)
         {
-            player.GetComponent<UIComponent>().LoadUI(EUIMenuClass.Kits);
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
+            if (player.GetComponent<UIComponent>().mainMenuClass == EUIMenuClass.Craft)
+            {
+                EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_craft", false);
+            }
+            player.GetComponent<UIComponent>().isUI = true;
+            player.GetComponent<UIComponent>().mainMenuClass = EUIMenuClass.Kits;
+            EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits", true);
             LoadKitsList(player);
         }
 
@@ -107,8 +137,15 @@ namespace DRustSystem.Modules.Kits
         {
             List<KitPack> packs = config.Packs;
             UnturnedPlayer UP = UnturnedPlayer.FromPlayer(player);
-            for (int i = player.GetComponent<KitComponent>().oldCountItems; i <= packs.Count; i++)
-                EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_" + i, false);
+            var conn = Provider.findTransportConnection(UP.CSteamID);
+            int old = player.GetComponent<KitComponent>().oldCountItems;
+            for (int i = old; i < packs.Count; i++)
+                EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_{i}", true); // показать существующие
+
+            for (int i = packs.Count; i < old; i++)
+                EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_{i}", false); // скрыть лишние
+
+            player.GetComponent<KitComponent>().oldCountItems = packs.Count;
             int l = -1;
             foreach (KitPack pack in packs)
             {
@@ -127,24 +164,25 @@ namespace DRustSystem.Modules.Kits
                         isKitCooldown = true;
                     }
                 }
-                EffectManager.sendUIEffectImageURL(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_image_" + l, pack.kitImage);
-                EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_name_" + l, pack.kitName);
-                EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_descr_" + l, pack.kitDescription);
-                EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_" + l, true);
+                EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_{l}", true);
+                EffectManager.sendUIEffectText(config.IDKey, conn, true, $"menu_kits_items_item_{l}_name", pack.kitName);
+                EffectManager.sendUIEffectImageURL(config.IDKey, conn, true, $"menu_kits_items_item_{l}_image", pack.kitImage);
+
                 if (!isKitAvailable)
                 {
-                    EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_info_" + l, "Недоступно");
-                    EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_block_" + l, true);
-                    continue;
+                    EffectManager.sendUIEffectText(config.IDKey, conn, true, $"menu_kits_items_item_{l}_info", "Недоступно");
+                    EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", false);
                 }
-                if (isKitCooldown)
+                else if (isKitCooldown)
                 {
-                    EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_info_" + l, GetTime(kitCooldown));
-                    EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_block_" + l, true);
-                    continue;
+                    EffectManager.sendUIEffectText(config.IDKey, conn, true, $"menu_kits_items_item_{l}_info", "Доступно через: " + GetTime(kitCooldown));
+                    EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", false);
                 }
-                EffectManager.sendUIEffectVisibility(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_block_" + l, false);
-                EffectManager.sendUIEffectText(config.IDKey, Provider.findTransportConnection(UP.CSteamID), true, "kitItem_info_" + l, "Получить");
+                else
+                {
+                    EffectManager.sendUIEffectVisibility(config.IDKey, conn, true, $"menu_kits_items_item_0{l}_trg_allow", true);
+                    EffectManager.sendUIEffectText(config.IDKey, conn, true, $"kitItem_info_{l}", "Получить");
+                }
             }
         }
 
@@ -188,9 +226,27 @@ namespace DRustSystem.Modules.Kits
             player.GetComponent<UIComponent>().CloseUI();
 
             List<KitItem> items = pack.items;
-            foreach (KitItem item in items)
-                if(!player.inventory.tryAddItemAuto(new Item(item.itemID, item.amount == null ? (byte)100 : (byte)item.amount, item.quality == null ? (byte)100 : (byte)item.quality, item.state), true, true, true, false))
-                    ItemManager.dropItem(new Item(item.itemID, item.amount == null ? (byte)100 : (byte)item.amount, item.quality == null ? (byte)100 : (byte)item.quality, item.state), UP.Position, true, true, true);
+
+            foreach (var it in items)
+            {
+                var asset = (ItemAsset)Assets.find(EAssetType.ITEM, it.itemID);
+                if (asset == null) continue;
+
+                byte amount = it.amount ?? asset.MaxAmountAsByte;
+                amount = (byte)Mathf.Clamp(amount, 1, asset.MaxAmount);
+
+                byte quality = it.quality ?? asset.qualityMax;
+                quality = (byte)Mathf.Clamp(quality, 1, asset.qualityMax);
+
+                int copies = Math.Max(1, it.count); // если count не задан, выдаём 1 копию
+
+                for (int c = 0; c < copies; c++)
+                {
+                    var give = new Item(it.itemID, amount, quality, it.state);
+                    if (!player.inventory.tryAddItemAuto(give, true, true, true, false))
+                        ItemManager.dropItem(give, UP.Position, true, true, true);
+                }
+            }
 
             ChatManager.serverSendMessage("Вы получили набор. Новый будет доступен через: " + GetTime(pack.cooldownTimer), Color.yellow, null, UP.SteamPlayer(), EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
             if (kc.kits.Exists(x => x.kitID == pack.kitID))

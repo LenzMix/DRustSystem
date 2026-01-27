@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using UnityEngine;
+using Object = UnityEngine.Object;
 
 namespace DRustSystem.Helpers
 {
@@ -31,7 +32,56 @@ namespace DRustSystem.Helpers
 
             return null;
         }
+
         public static Transform GetBarricadeTransform(
+            Player player,
+            out BarricadeData barricadeData,
+            out BarricadeDrop drop)
+        {
+            barricadeData = null;
+            drop = null;
+
+            try
+            {
+                var origin = player.look.aim.position;
+                var dir = player.look.aim.forward;
+
+                // Иногда манекен не ловится чисто на INTERACT — добавим обычный слой баррикад.
+                int mask = RayMasks.BARRICADE | RayMasks.BARRICADE_INTERACT;
+
+                if (Physics.Raycast(new Ray(origin, dir), out RaycastHit hit, 5f, mask, QueryTriggerInteraction.Collide))
+                {
+                    Transform t = hit.transform;
+
+                    // Если попали в дверь — нормализуем на её трансформ (но всё равно возьмём root)
+                    var door = t.GetComponentInParent<InteractableDoor>();
+                    if (door != null) t = door.transform;
+
+                    // КЛЮЧ: ищем дроп по корню
+                    Transform root = t.root;
+
+                    // Пробуем от root; если вдруг объект вложен нестандартно — поднимемся по цепочке
+                    drop = BarricadeManager.FindBarricadeByRootTransform(root);
+                    if (drop == null)
+                    {
+                        // Fallback: поднимаемся родитель за родителем, пока не найдём
+                        for (Transform p = t; drop == null && p != null; p = p.parent)
+                            drop = BarricadeManager.FindBarricadeByRootTransform(p);
+                    }
+
+                    if (drop != null)
+                    {
+                        barricadeData = drop.GetServersideData();
+                        return drop.model; // это и есть нужный корневой Transform (узел "1408" в твоём дампе)
+                    }
+                }
+            }
+            catch { /* ignore */ }
+
+            return null;
+        }
+
+        /*public static Transform GetBarricadeTransform(
           Player player,
           out BarricadeData barricadeData,
           out BarricadeDrop drop)
@@ -44,11 +94,14 @@ namespace DRustSystem.Helpers
                 if (Physics.Raycast(new Ray(player.look.aim.position, player.look.aim.forward), out hitInfo, 5f, RayMasks.BARRICADE_INTERACT))
                 {
                     Transform transform = hitInfo.transform;
-                    //InteractableDoor component = hitInfo.transform.GetComponent<InteractableDoor>();
-                    //if ((Object)component != (Object)null)
-                    //    transform = component.transform;
+                    InteractableDoor door = transform.GetComponentInParent<InteractableDoor>();
+                    if (door != null)
+                    {
+                        transform = door.transform;
+                    }
+
                     drop = BarricadeManager.FindBarricadeByRootTransform(transform);
-                    if (BarricadeManager.tryGetRegion(transform, out byte _, out byte _, out ushort _, out BarricadeRegion _))
+                    if (drop != null)
                     {
                         barricadeData = drop.GetServersideData();
                         return drop.model;
@@ -59,60 +112,7 @@ namespace DRustSystem.Helpers
             {
             }
             return (Transform)null;
-        }
-
-        public static Transform GetBarricadeTransformStorage(
-          Player player,
-          out BarricadeData barricadeData,
-          out BarricadeDrop drop)
-        {
-            barricadeData = null;
-            drop = null;
-            RaycastHit hit;
-            Ray ray = new Ray(player.look.aim.position, player.look.aim.forward);
-            RaycastHit hitInfo;
-            if (Physics.Raycast(new Ray(player.look.aim.position, player.look.aim.forward), out hitInfo, 5f, RayMasks.BARRICADE_INTERACT))
-            {
-                Transform transform = hitInfo.transform;
-                InteractableStorage component = hitInfo.transform.GetComponent<InteractableStorage>();
-                if (component != null)
-                    transform = component.transform;
-                drop = BarricadeManager.FindBarricadeByRootTransform(transform);
-                //if (BarricadeManager.tryGetRegion(transform, out byte _, out byte _, out ushort _, out BarricadeRegion _))
-                if (drop != null)
-                {
-                    barricadeData = drop.GetServersideData();
-                    return drop.model;
-                }
-            }
-            return (Transform)null;
-        }
-
-        public static Transform GetBarricadeTransformDoor(
-          Player player,
-          out BarricadeData barricadeData,
-          out BarricadeDrop drop)
-        {
-            barricadeData = (BarricadeData)null;
-            drop = (BarricadeDrop)null;
-            RaycastHit hitInfo;
-            if (Physics.Raycast(new Ray(player.look.aim.position, player.look.aim.forward), out hitInfo, 5f, RayMasks.BARRICADE_INTERACT))
-            {
-                Transform transform = hitInfo.transform;
-                InteractableDoor component = transform.GetComponentInParent<InteractableDoor>();
-                if (component != null)
-                    transform = component.transform;
-                drop = BarricadeManager.FindBarricadeByRootTransform(transform);
-                //if (BarricadeManager.tryGetRegion(transform, out byte _, out byte _, out ushort _, out BarricadeRegion _))
-                if (drop != null)
-                {
-                    barricadeData = drop.GetServersideData();
-                    return drop.model;
-                }
-            }
-            return null;
-        }
-
+        }*/
         public static Transform GetStructureTransform(Player player, out StructureData structureData, out StructureDrop drop)
         {
             structureData = null;
@@ -129,6 +129,34 @@ namespace DRustSystem.Helpers
                 }
             }
 
+            return null;
+        }
+
+        public static BarricadeDrop GetBarricadeByInstanceID(uint instanceID)
+        {
+            foreach (var region in BarricadeManager.regions)
+            {
+                BarricadeDrop drop = region.drops.Find(x => x.instanceID == instanceID);
+                if (drop != null) return drop;
+            }
+            return null;
+        }
+
+        public static BarricadeDrop GetBarricadeByInstanceID(uint instanceID, Vector3 nearPos, float radius = 50f)
+        {
+            List<Transform> transforms = new List<Transform>();
+            List<RegionCoordinate> coords = new List<RegionCoordinate>();
+
+            BarricadeManager.getBarricadesInRadius(nearPos, radius, coords, transforms);
+
+            foreach (var t in transforms)
+            {
+                BarricadeDrop drop = BarricadeManager.FindBarricadeByRootTransform(t);
+                if (drop != null && drop.instanceID == instanceID)
+                {
+                    return drop;
+                }
+            }
             return null;
         }
 

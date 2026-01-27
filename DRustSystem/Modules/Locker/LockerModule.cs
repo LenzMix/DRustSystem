@@ -22,6 +22,7 @@ namespace DRustSystem.Modules.Locker
         public LockerConfig config = null;
         public List<StorageItem> storages = null;
         public LockerUI lockerUI = null;
+        private readonly HashSet<uint> _dropInProgress = new HashSet<uint>();
 
         public LockerModule()
         {
@@ -29,26 +30,30 @@ namespace DRustSystem.Modules.Locker
             lockerUI = new LockerUI();
             storages = new List<StorageItem>();
             Task.Run(() => Plugin.Instance.DatabaseStorage.GetLockersAsync());
+            _dropInProgress = new HashSet<uint>();
 
-            BarricadeManager.onOpenStorageRequested += OnStorageRequest;
+            //BarricadeManager.onOpenStorageRequested += OnStorageRequest;
             UnturnedPlayerEvents.OnPlayerUpdateGesture += OnGesture;
             PlayerAnimator.OnLeanChanged_Global += OnLean;
             EffectManager.onEffectButtonClicked += lockerUI.OnUI;
             BarricadeManager.onDamageBarricadeRequested += OnDamage;
             BarricadeDrop.OnSalvageRequested_Global += OnSalvage;
+            
             Rocket.Core.Logging.Logger.Log("Lockers Subsystem loaded", ConsoleColor.Blue);
         }
 
         public void OnDestroy()
         {
             XMLBaseStorage.SaveLockers(config);
-            BarricadeManager.onOpenStorageRequested -= OnStorageRequest;
+            //BarricadeManager.onOpenStorageRequested -= OnStorageRequest;
             UnturnedPlayerEvents.OnPlayerUpdateGesture -= OnGesture;
             PlayerAnimator.OnLeanChanged_Global -= OnLean;
             EffectManager.onEffectButtonClicked -= lockerUI.OnUI;
-            Plugin.Instance.DatabaseStorage.SaveLockersAsync(storages);
+            Plugin.Instance.DatabaseStorage.SaveLockersAsync(GetStorageTemp(storages));
+            //BarricadeManager.onDamageBarricadeRequested -= OnLocker;
             BarricadeManager.onDamageBarricadeRequested -= OnDamage;
             BarricadeDrop.OnSalvageRequested_Global -= OnSalvage;
+            //StructureManager.onDamageStructureRequested -= OnDamageDoor;
             lockerUI = null;
             Rocket.Core.Logging.Logger.Log("Lockers Subsystem unloaded", ConsoleColor.Blue);
         }
@@ -56,120 +61,29 @@ namespace DRustSystem.Modules.Locker
         private void OnDamage(CSteamID instigatorSteamID, Transform barricadeTransform, ref ushort pendingTotalDamage, ref bool shouldAllow, EDamageOrigin damageOrigin)
         {
             BarricadeDrop bd = BarricadeManager.FindBarricadeByRootTransform(barricadeTransform);
-            if (!storages.Exists(x => x.instanceID == bd.instanceID))
+            Console.WriteLine("Locker OnDamageReal - Barricade find");
+            var p = PlayerTool.getPlayer(instigatorSteamID);
+            if (!p) return;
+            Console.WriteLine("Locker OnDamageReal - Player Find");
+            if (p.equipment.itemID == config.codeLockID || p.equipment.itemID == config.keyLockID)
             {
-                var p = PlayerTool.getPlayer(instigatorSteamID);
-                if (!p) return;
-                ushort itemID = p.equipment.itemID;
-                if (itemID <= 0) return;
-                ELockType locktype = ELockType.none;
-                if (config.codeLockID == itemID) locktype = ELockType.codelock;
-                if (config.keyLockID == itemID) locktype = ELockType.keylock;
-                if (locktype == ELockType.none) return;
-                if (bd.interactable is InteractableStorage)
-                {
-                    if (!config.storageLockers.Exists(x => x.items.Exists(y => y.itemID == bd.asset.id && y.lockType == ELockType.none))) return;
-                    LockItem li = config.storageLockers.Find(x => x.items.Exists(y => y.itemID == bd.asset.id && y.lockType == ELockType.none)).items.Find(x => x.lockType == locktype);
-                    ushort health = bd.GetServersideData().barricade.health;
-                    byte[] state = bd.GetServersideData().barricade.state;
-                    UnityEngine.Vector3 point = bd.GetServersideData().point;
-                    UnityEngine.Quaternion rotation = bd.GetServersideData().rotation;
-                    ulong owner = bd.GetServersideData().owner;
-                    ulong group = bd.GetServersideData().group;
-                    byte x1;
-                    byte y1;
-                    ushort plant1;
-                    BarricadeManager.tryGetRegion(barricadeTransform, out x1, out y1, out plant1, out BarricadeRegion _);
-                    foreach (SteamPlayer sp in Provider.clients.FindAll(x => x.player.inventory.isStoring && x.player.inventory.storage.GetInstanceID() == bd.instanceID))
-                        sp.player.inventory.closeStorage();
-                    Items items = new Items(PlayerInventory.STORAGE);
-                    foreach (ItemJar ij in (bd.interactable as InteractableStorage).items.items)
-                        items.addItem(ij.x, ij.y, ij.rot, ij.item);
-                    (bd.interactable as InteractableStorage).items.clear();
-                    BarricadeManager.destroyBarricade(bd, x1, y1, plant1);
-                    Transform bt = BarricadeManager.dropNonPlantedBarricade(new Barricade((ItemBarricadeAsset)Assets.find(EAssetType.ITEM, li.itemID), health, state), point, rotation, owner, group);
-                    BarricadeDrop bd2 = BarricadeManager.FindBarricadeByRootTransform(bt);
-                    // Проверить, делаем ли сюда мы предметы
-                    StorageItem si = new StorageItem
-                    {
-                        instanceID = bd2.instanceID,
-                        code = "NN",
-                        itemID = bd2.asset.id,
-                        lockItemType = ELockItemType.storage,
-                        lockType = locktype,
-                        players = new List<ulong>
-                        {
-                            instigatorSteamID.m_SteamID
-                        },
-                        pos = bd2.GetServersideData().point
-                    };
-                    storages.Add(si);
-                    p.inventory.removeItem(p.equipment.equippedPage, p.inventory.getIndex(p.equipment.equippedPage, p.equipment.equipped_x, p.equipment.equipped_y));
-                    if (locktype == ELockType.codelock)
-                        OpenCreateCodeUI(instigatorSteamID, bd2.instanceID, ELockItemType.storage);
-                    shouldAllow = false;
-                    Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(si));
-                    return;
-                }
-                if (bd.interactable is InteractableDoor)
-                {
-                    if (!config.doorLockers.Exists(x => x.items.Exists(y => y.itemID == bd.asset.id && y.lockType == ELockType.none))) return;
-                    LockItem li = config.doorLockers.Find(x => x.items.Exists(y => y.itemID == bd.asset.id && y.lockType == ELockType.none)).items.Find(x => x.lockType == locktype);
-                    ushort health = bd.GetServersideData().barricade.health;
-                    byte[] state = bd.GetServersideData().barricade.state;
-                    UnityEngine.Vector3 point = bd.GetServersideData().point;
-                    UnityEngine.Quaternion rotation = bd.GetServersideData().rotation;
-                    ulong owner = bd.GetServersideData().owner;
-                    ulong group = bd.GetServersideData().group;
-                    byte x1;
-                    byte y1;
-                    ushort plant1;
-                    BarricadeManager.tryGetRegion(barricadeTransform, out x1, out y1, out plant1, out BarricadeRegion _);
-                    foreach (SteamPlayer sp in Provider.clients.FindAll(x => x.player.inventory.isStoring && x.player.inventory.storage.GetInstanceID() == bd.instanceID))
-                        sp.player.inventory.closeStorage();
-                    BarricadeManager.destroyBarricade(bd, x1, y1, plant1);
-                    Transform bt = BarricadeManager.dropNonPlantedBarricade(new Barricade((ItemBarricadeAsset)Assets.find(EAssetType.ITEM, li.itemID), health, state), point, rotation, owner, group);
-                    BarricadeDrop bd2 = BarricadeManager.FindBarricadeByRootTransform(bt);
-                    StorageItem si = new StorageItem
-                    {
-                        instanceID = bd2.instanceID,
-                        code = "NN",
-                        itemID = bd2.asset.id,
-                        lockItemType = ELockItemType.door,
-                        lockType = locktype,
-                        players = new List<ulong>
-                        {
-                            instigatorSteamID.m_SteamID
-                        },
-                        pos = bd2.GetServersideData().point
-                    };
-                    storages.Add(si);
-                    p.inventory.removeItem(p.equipment.equippedPage, p.inventory.getIndex(p.equipment.equippedPage, p.equipment.equipped_x, p.equipment.equipped_y));
-                    if (locktype == ELockType.codelock)
-                        OpenCreateCodeUI(instigatorSteamID, bd2.instanceID, ELockItemType.door);
-                    shouldAllow = false;
-                    Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(si));
-                    return;
-                }
-                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockers(storages));
+                shouldAllow = false;
+                return;
             }
-            else
+            ushort damage = pendingTotalDamage;
+            if (bd.GetServersideData().barricade.health < pendingTotalDamage)
             {
-                ushort damage = pendingTotalDamage;
-                if (bd.GetServersideData().barricade.health < pendingTotalDamage)
-                {
-                    storages.RemoveAll(x => x.instanceID == bd.instanceID);
-                    Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockerAsync(bd.instanceID));
-                    shouldAllow = true;
-                    return;
-                }
+                storages.RemoveAll(x => x.drop == bd);
+                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockerAsync(bd.instanceID));
+                shouldAllow = true;
+                return;
             }
         }
 
         public void CloseUI(Player p)
         {
             EffectManager.askEffectClearByID(config.LockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID));
-            StorageItem si = storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID);
+            StorageItem si = storages.Find(x => x.drop.instanceID == p.GetComponent<LockerComponent>().instanceID);
             if (si != null && si.lockType == ELockType.codelock && si.code == "NN")
                 DropLock(p, p.GetComponent<LockerComponent>().instanceID);
             p.GetComponent<LockerComponent>().isUI = false;
@@ -182,50 +96,108 @@ namespace DRustSystem.Modules.Locker
 
         public void DropLock(Player p, uint instanceID)
         {
-            StorageItem si = storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID);
-            if (si == null) return;
-            ELockType type = si.lockType;
-            Transform item = RaycastHelper.GetBarricadeTransform(si.pos);
-            if (item == null) return;
-            BarricadeDrop bd = BarricadeManager.FindBarricadeByRootTransform(item);
-            if (bd.instanceID != si.instanceID) return;
-            //if (!si.players.Contains(p.channel.owner.playerID.steamID.m_SteamID)) return;
-            ushort lowItem = si.lockItemType == ELockItemType.storage ? config.storageLockers.Find(x => x.items.Exists(y => y.itemID == si.itemID && y.lockType == type)).items.Find(x => x.lockType == ELockType.none).itemID : config.doorLockers.Find(x => x.items.Exists(y => y.itemID == si.itemID && y.lockType == type)).items.Find(x => x.lockType == ELockType.none).itemID;
-            ushort health = bd.GetServersideData().barricade.health;
-            byte[] state = bd.GetServersideData().barricade.state;
-            UnityEngine.Vector3 point = bd.GetServersideData().point;
-            UnityEngine.Quaternion rotation = bd.GetServersideData().rotation;
-            ulong owner = bd.GetServersideData().owner;
-            ulong group = bd.GetServersideData().group;
-            byte x1;
-            byte y1;
-            ushort plant1;
-            Items items = new Items(PlayerInventory.STORAGE);
-            if (bd.interactable is InteractableStorage ints)
+            if (!_dropInProgress.Add(instanceID))
+                return; // уже идёт операция
+
+            try
             {
-                foreach (ItemJar ij in ints.items.items)
-                    items.addItem(ij.x, ij.y, ij.rot, ij.item);
-                ints.items.clear();
+                var si = storages.Find(x => x.drop.instanceID == instanceID);
+                if (si == null) return;
+
+                var bd = RaycastHelper.GetBarricadeByInstanceID(instanceID);
+                if (bd == null) return;
+
+                // Закрыть всем хранилище СРАЗУ
+                foreach (var sp in Provider.clients)
+                {
+                    var inv = sp.player.inventory;
+                    if (inv.isStoring && inv.storage != null && inv.storage.GetInstanceID() == instanceID)
+                        inv.closeStorage();
+                }
+
+                // Снимок параметров старой баррикады
+                var data = bd.GetServersideData();
+                ushort health = data.barricade.health;
+                byte[] state = (byte[])data.barricade.state?.Clone();
+                var point = data.point;
+                var rotation = data.rotation;
+                ulong owner = data.owner;
+                ulong group = data.group;
+
+                // Снимок предметов с ГЛУБОКИМ клонированием
+                var snapshot = new List<ItemJar>();
+                Console.WriteLine("DropLock - All storing player close storage");
+                if (bd.interactable is InteractableStorage)
+                {
+                    Items items = new Items(PlayerInventory.STORAGE);
+                    foreach (ItemJar ij in (bd.interactable as InteractableStorage).items.items)
+                        items.addItem(ij.x, ij.y, ij.rot, ij.item);
+                    (bd.interactable as InteractableStorage).items.clear();
+                }
+                // Определяем "базовый" предмет без замка
+                ushort? lowItem = null;
+                if (si.lockItemType == ELockItemType.storage)
+                {
+                    var grp = config.storageLockers
+                                    .FirstOrDefault(g => g.items.Any(it => it.itemID == si.itemID && it.lockType == si.lockType));
+                    lowItem = grp?.items.FirstOrDefault(it => it.lockType == ELockType.none)?.itemID;
+                }
+                else if (si.lockItemType == ELockItemType.door)
+                {
+                    var grp = config.doorLockers
+                                    .FirstOrDefault(g => g.items.Any(it => it.itemID == si.itemID && it.lockType == si.lockType));
+                    lowItem = grp?.items.FirstOrDefault(it => it.lockType == ELockType.none)?.itemID;
+                }
+                if (lowItem == null) return;
+
+                // Удаляем запись ИЗ storages заранее (чтобы второй вызов не прошёл)
+                storages.RemoveAll(x => x.drop == bd);
+
+                // Разрушаем старую баррикаду
+                BarricadeManager.tryGetRegion(bd.model.transform, out byte rx, out byte ry, out ushort plant, out BarricadeRegion _);
+                BarricadeManager.destroyBarricade(bd, rx, ry, plant);
+
+                // Спавним «чистый» вариант
+                Transform newT = BarricadeManager.dropNonPlantedBarricade(
+                    new Barricade((ItemBarricadeAsset)Assets.find(EAssetType.ITEM, (ushort)lowItem), health, state),
+                    point, rotation, owner, group);
+
+                var bd2 = BarricadeManager.FindBarricadeByRootTransform(newT);
+
+                // Возвращаем предметы в новое хранилище
+                if (bd.interactable is InteractableStorage)
+                {
+                    if (bd2 != null && bd2.interactable is InteractableStorage ints2)
+                    {
+                        foreach (var j in snapshot)
+                            ints2.items.addItem(j.x, j.y, j.rot, j.item);
+                    }
+                }
+
+                // Выдать снятый замок
+                var lockItem = new SDG.Unturned.Item(si.lockType == ELockType.keylock ? config.keyLockID : config.codeLockID, true);
+                if (p != null)
+                {
+                    if (!p.inventory.tryAddItemAuto(lockItem, true, true, true, true))
+                        ItemManager.dropItem(lockItem, p.transform.position, true, true, true);
+                }
+                else
+                {
+                    ItemManager.dropItem(lockItem, si.pos, true, true, true);
+                }
+
+                // Асинхронное сохранение
+                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockerAsync(instanceID));
             }
-            BarricadeManager.tryGetRegion(item, out x1, out y1, out plant1, out BarricadeRegion _);
-            foreach (SteamPlayer sp in Provider.clients.FindAll(x => x.player.inventory.isStoring && x.player.inventory.storage.GetInstanceID() == si.instanceID))
-                sp.player.inventory.closeStorage();
-            BarricadeManager.destroyBarricade(bd, x1, y1, plant1);
-            Transform bt = BarricadeManager.dropNonPlantedBarricade(new Barricade((ItemBarricadeAsset)Assets.find(EAssetType.ITEM, lowItem), health, state), point, rotation, owner, group);
-            BarricadeDrop bd2 = BarricadeManager.FindBarricadeByRootTransform(bt);
-            SDG.Unturned.Item i = new SDG.Unturned.Item(si.lockType == ELockType.keylock ? config.keyLockID : config.codeLockID, true);
-            if (p != null)
+            finally
             {
-                if (!p.inventory.tryAddItemAuto(i, true, true, true, true)) ItemManager.dropItem(i, p.transform.position, true, true, true);
+                _dropInProgress.Remove(instanceID);
             }
-            else ItemManager.dropItem(i, si.pos, true, true, true);
-            storages.RemoveAll(x => x.instanceID == si.instanceID);
-            Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockerAsync(si.instanceID));
         }
 
-        private void OpenCreateCodeUI(CSteamID instigatorSteamID, uint instanceID, ELockItemType lockType)
+        public void OpenCreateCodeUI(CSteamID instigatorSteamID, uint instanceID, ELockItemType lockType)
         {
-            StorageItem storageItem = storages.Find(x => x.instanceID == instanceID && x.lockItemType == lockType && x.lockType == ELockType.codelock && x.players.Contains(instigatorSteamID.m_SteamID));
+            StorageItem storageItem = storages.Find(x => x.drop.instanceID == instanceID && x.lockItemType == lockType && x.lockType == ELockType.codelock && x.players.Contains(instigatorSteamID.m_SteamID));
             if (storageItem == null) return;
             var p = PlayerTool.getPlayer(instigatorSteamID);
             if (p == null) return;
@@ -236,15 +208,15 @@ namespace DRustSystem.Modules.Locker
             p.GetComponent<LockerComponent>().isChangeCode = true;
             p.setPluginWidgetFlag(EPluginWidgetFlags.Modal, true);
             EffectManager.sendUIEffect(config.LockUIID, config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "Меню замка");
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_frame", true);
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "cirlce_frame", false);
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "door_codelock", true);
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "door_circle", false);
             EffectManager.sendUIEffectText(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_input", "");
         }
 
         private void OnSalvage(BarricadeDrop barricade, SteamPlayer instigatorClient, ref bool shouldAllow)
         {
-            if (storages.Exists(x => x.instanceID == barricade.instanceID)) shouldAllow = false;
             shouldAllow = true;
+            if (storages.Exists(x => x.drop == barricade)) shouldAllow = false;
             return;
         }
 
@@ -256,151 +228,225 @@ namespace DRustSystem.Modules.Locker
 
         private void OnLean(PlayerAnimator animator)
         {
-            if (animator.leanRight == false) return;
+            if (animator.lean != -1) return;
             if (animator.player.equipment.itemID > 0 && ((ItemAsset)Assets.find(EAssetType.ITEM, animator.player.equipment.itemID)).type == EItemType.GUN) return;
+            //if (animator.player.equipment.itemID > 0 && (Plugin.Instance.buildingModule.config.upgradeTools.Contains(animator.player.equipment.itemID) || Plugin.Instance.buildingModule.config.repairTools.Contains(animator.player.equipment.itemID))) return;
+            //if (animator.player.equipment.itemID > 0 && (Plugin.Instance.buildingModule.config.structureItems.Exists(x => x.id == animator.player.equipment.itemID))) return;
             GetStorageMenu(animator.player);
         }
 
         private void GetStorageMenu(Player player)
         {
             BarricadeData data;
+            Console.WriteLine("GetLockerMenu - 1");
             BarricadeDrop drop;
             Transform t = RaycastHelper.GetBarricadeTransform(player, out data, out drop);
             if (t == null) return;
-            StorageItem item = storages.Find(x => x.instanceID == data.instanceID);
+            Console.WriteLine("GetLockerMenu - 2. Drop ID: " + drop.instanceID);
+            Console.WriteLine("GetLockerMenu - 3");
+            StorageItem item = storages.Find(x => x.drop == drop);
+            Console.WriteLine("GetLockerMenu - 4: ");
             if (item == null) return;
+            Console.WriteLine("GetLockerMenu - 5");
             if (item.lockType == ELockType.keylock && !item.players.Contains(player.channel.owner.playerID.steamID.m_SteamID)) return;
+            Console.WriteLine("GetLockerMenu - 6");
             if (item.lockType == ELockType.codelock && item.code == "NN") return;
+            Console.WriteLine("GetLockerMenu - 7");
             EffectManager.sendUIEffect(config.LockUIID, config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Меню замка");
+            Console.WriteLine("GetLockerMenu - 8");
             player.setPluginWidgetFlag(EPluginWidgetFlags.Modal, true);
             player.GetComponent<LockerComponent>().isUI = true;
-            player.GetComponent<LockerComponent>().instanceID = item.instanceID;
+            player.GetComponent<LockerComponent>().instanceID = item.drop.instanceID;
             player.GetComponent<LockerComponent>().code = "";
             player.GetComponent<LockerComponent>().isChangeCode = false;
             player.GetComponent<LockerComponent>().isCodeLock = false;
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "codelock_frame", false);
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_frame", true);
+            Console.WriteLine("GetLockerMenu - 9");
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "door_codelock", false);
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "door_circle", true);
             if (item.lockItemType == ELockItemType.door)
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_horn_button", true);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_horn_button_rt", true);
             else
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_horn_button", false);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_horn_button_rt", false);
             if (item.lockType == ELockType.codelock)
                 if (item.players.Contains(player.channel.owner.playerID.steamID.m_SteamID))
                 {
-                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button", false);
-                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button", true);
+                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button_rt", false);
+                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button_rt", true);
                 }
                 else
                 {
-                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button", true);
-                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button", false);
+                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button_rt", true);
+                    EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button_rt", false);
                 }
             else
             {
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button", false);
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button", false);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelock_button_rt", false);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_codelockunlog_button_rt", false);
             }
             if (item.players.Contains(player.channel.owner.playerID.steamID.m_SteamID))
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_lockdrop_button", true);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_lockdrop_button_rt", true);
             else
-                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_lockdrop_button", false);
+                EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "cirlce_lockdrop_button_rt", false);
 
         }
 
 
-        private void OnStorageRequest(CSteamID instigator, InteractableStorage storage, ref bool shouldAllow)
+        public bool OnStorageRequest(CSteamID instigator, InteractableStorage storage, BarricadeDrop drop)
         {
-            if (!storages.Exists(x => x.instanceID == storage.GetInstanceID()))
+            if (drop == null)
             {
-                shouldAllow = true;
-                return;
+                //shouldAllow = true;
+                return false;
             }
-            StorageItem si = storages.Find(x => x.instanceID == storage.GetInstanceID());
+            if (storages.Exists(x => x.drop.interactable == storage && !x.players.Contains(instigator.m_SteamID)))
+            {
+                //shouldAllow = true;
+                return false;
+            }
+            if (!storages.Exists(x => x.drop == drop))
+            {
+                //shouldAllow = true;
+                return true;
+            }
+            StorageItem si = storages.Find(x => x.drop == drop);
             if (si.players.Contains(instigator.m_SteamID))
             {
                 if (si.lockType == ELockType.codelock)
                     EffectManager.sendEffect(config.GoodCodeEffectID, 5, storage.transform.position);
                 if (si.lockType == ELockType.keylock)
                     EffectManager.sendEffect(config.GoodKeyEffectID, 5, storage.transform.position);
-                shouldAllow = true;
-                return;
+                //shouldAllow = true;
+                return true;
             }
-            config.storageLockers.Find(x => x.items.Exists(y => y.itemID == si.itemID)).items.Find(x => x.itemID == si.itemID);
-            shouldAllow = false;
+            //shouldAllow = false;
             if (si.lockType == ELockType.codelock)
-            {
                 EffectManager.sendEffect(config.WrongCodeEffectID, 5, storage.transform.position);
-                /*var p = PlayerTool.getPlayer(instigator);
-                if (p == null) return;
-                EPlayerKill kill;
-                p.life.askDamage(Convert.ToByte(config.damagePerWrongCode), storage.transform.position, EDeathCause.BURNING, ELimb.RIGHT_HAND, new CSteamID(), out kill);*/
-            }
             if (si.lockType == ELockType.keylock)
                 EffectManager.sendEffect(config.WrongKeyEffectID, 5, storage.transform.position);
-            return;
+            return false;
         }
 
-        internal void CheckStorages(List<StorageItem> s)
+        internal void CheckStorages(List<StorageItemTemp> s)
         {
-            foreach (StorageItem si in s)
+            storages.Clear();
+            foreach (var si in s)
             {
-                Transform t = RaycastHelper.GetBarricadeTransform(si.pos);
-                BarricadeDrop bd = BarricadeManager.FindBarricadeByRootTransform(t);
-                if (bd.instanceID == si.instanceID && bd.asset.id == si.itemID) 
-                { 
-                    storages.Add(si);
-                    continue;
-                }
-                if (t == null) continue;
-                storages.Add(new StorageItem
+                var drop = RaycastHelper.GetBarricadeByInstanceID(si.tempID);
+                if (drop == null) continue;
+                if (drop.instanceID != si.tempID || drop.asset.id != si.itemID) continue;
+                if (si.players == null) si.players = new List<ulong>();
+                StorageItem temp = new StorageItem
                 {
-                    instanceID = bd.instanceID,
-                    pos = si.pos,
+                    code = si.code,
+                    drop = drop,
+                    itemID = si.itemID,
+                    lockItemType = si.lockItemType,
+                    lockType = si.lockType,
+                    players = si.players,
+                    pos = si.pos
+                };
+                storages.Add(temp);
+            }
+            Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLockersAsync(GetStorageTemp(storages)));
+        }
+
+        public static List<StorageItemTemp> GetStorageTemp(List<StorageItem> storages)
+        {
+            List<StorageItemTemp> list = new List<StorageItemTemp>();
+            foreach (var si in storages)
+                list.Add(new StorageItemTemp
+                {
                     code = si.code,
                     itemID = si.itemID,
                     lockItemType = si.lockItemType,
                     lockType = si.lockType,
                     players = si.players,
+                    pos = si.pos,
+                    tempID = si.drop.instanceID
                 });
-            }
+            return list;
         }
 
-        internal void AddNumber(Player p, int i)
+        public static StorageItemTemp GetStorageTemp(StorageItem storages)
         {
-            if (p.GetComponent<LockerComponent>().code.Length < 4) storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID).code = p.GetComponent<LockerComponent>().code + i.ToString();
-            EffectManager.sendUIEffectText(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_input", p.GetComponent<LockerComponent>().code);
-            if (p.GetComponent<LockerComponent>().code.Length < 4) return;
-            if (p.GetComponent<LockerComponent>().isChangeCode)
+            return new StorageItemTemp
             {
-                StorageItem storageItem = storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID);
-                if (storageItem == null) return;
-                if (storageItem.players.Contains(p.channel.owner.playerID.steamID.m_SteamID))
+                code = storages.code,
+                itemID = storages.itemID,
+                lockItemType = storages.lockItemType,
+                lockType = storages.lockType,
+                players = storages.players,
+                pos = storages.pos,
+                tempID = storages.drop.instanceID
+            };
+        }
+
+        internal void AddNumber(Player p, int digit)
+        {
+            var comp = p.GetComponent<LockerComponent>();
+
+            // Найдём объект замка один раз и будем работать с ним
+            var si = storages.Find(x => x.drop.instanceID == comp.instanceID);
+            if (si == null)
+            {
+                CloseUI(p);
+                Plugin.Instance.hudModule.SendMessage(p, "Объект был уничтожен или замок снят");
+                return;
+            }
+
+            // Набор пин-кода
+            if (comp.code.Length < 4)
+            {
+                comp.code += digit.ToString();
+                EffectManager.sendUIEffectText(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_input", comp.code);
+                if (comp.code.Length < 4) return; // ждём 4 цифры
+            }
+
+            // === УСТАНОВКА КОДА ===
+            if (comp.isChangeCode)
+            {
+                if (si.players.Contains(p.channel.owner.playerID.steamID.m_SteamID))
                 {
-                    storageItem.code = p.GetComponent<LockerComponent>().code;
-                    EffectManager.sendEffect(config.GoodCodeEffectID, 5, storageItem.pos);
+                    // Обновляем ПРЯМО этот же объект в списке
+                    si.code = comp.code;
+
+                    Console.WriteLine($"[Locker] Set code: inst={si.drop.instanceID} new='{si.code}'");
+
+                    EffectManager.sendEffect(config.GoodCodeEffectID, 5, si.pos);
+                    // сохраняем именно 'si', а не заново найденный объект
+                    Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(GetStorageTemp(si)));
+                    Plugin.Instance.hudModule.SendMessage(p, "Пароль был установлен");
+
+                    // Больше не режим смены кода
+                    comp.isChangeCode = false;
                 }
                 else
                 {
-                    EffectManager.sendEffect(config.WrongCodeEffectID, 5, storageItem.pos);
+                    EffectManager.sendEffect(config.WrongCodeEffectID, 5, si.pos);
+                    Plugin.Instance.hudModule.SendMessage(p, "Вы не авторизованы!");
                 }
-                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID)));
+
+                CloseUI(p);
+                return;
+            }
+
+            // === АВТОРИЗАЦИЯ ПО КОДУ ===
+            if (si.code == comp.code && !si.players.Contains(p.channel.owner.playerID.steamID.m_SteamID))
+            {
+                si.players.Add(p.channel.owner.playerID.steamID.m_SteamID);
+                Console.WriteLine($"[Locker] Authorized: inst={si.drop.instanceID} player={p.channel.owner.playerID.steamID.m_SteamID}");
+                EffectManager.sendEffect(config.GoodCodeEffectID, 5, si.pos);
+                Plugin.Instance.hudModule.SendMessage(p, "Вы авторизовались");
+
+                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(GetStorageTemp(si)));
             }
             else
             {
-                StorageItem storageItem = storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID);
-                if (storageItem == null) return;
-                if (storageItem.code == p.GetComponent<LockerComponent>().code && !storageItem.players.Contains(p.channel.owner.playerID.steamID.m_SteamID))
-                {
-                    storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID).players.Add(p.channel.owner.playerID.steamID.m_SteamID);
-                    EffectManager.sendEffect(config.GoodCodeEffectID, 5, storageItem.pos);
-                }
-                else
-                {
-                    EffectManager.sendEffect(config.WrongCodeEffectID, 5, storageItem.pos);
-                    p.life.askDamage(Convert.ToByte(config.damagePerWrongCode), p.transform.position, EDeathCause.ACID, ELimb.RIGHT_ARM, new CSteamID(), out EPlayerKill _);
-                }
-                Task.Run(() => Plugin.Instance.DatabaseStorage.SaveLocker(storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID)));
+                EffectManager.sendEffect(config.WrongCodeEffectID, 5, si.pos);
+                p.life.askDamage(Convert.ToByte(config.damagePerWrongCode), p.transform.position, EDeathCause.ACID, ELimb.RIGHT_ARM, new CSteamID(), out EPlayerKill _);
+                Plugin.Instance.hudModule.SendMessage(p, "Вы ввели неверный пароль");
             }
+
             CloseUI(p);
         }
 
@@ -412,15 +458,15 @@ namespace DRustSystem.Modules.Locker
 
         internal void TryCode(Player p)
         {
-            StorageItem storageItem = storages.Find(x => x.instanceID == p.GetComponent<LockerComponent>().instanceID);
+            StorageItem storageItem = storages.Find(x => x.drop.instanceID == p.GetComponent<LockerComponent>().instanceID);
             if (storageItem == null) return;
             p.GetComponent<LockerComponent>().isUI = true;
             p.GetComponent<LockerComponent>().code = "";
             p.GetComponent<LockerComponent>().isCodeLock = true;
             p.GetComponent<LockerComponent>().isChangeCode = false;
             p.setPluginWidgetFlag(EPluginWidgetFlags.Modal, true);
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_frame", true);
-            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "cirlce_frame", false);
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "door_codelock", true);
+            EffectManager.sendUIEffectVisibility(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "door_circle", false);
             EffectManager.sendUIEffectText(config.KeyLockUIID, Provider.findTransportConnection(p.channel.owner.playerID.steamID), true, "codelock_input", "");
         }
     }
@@ -428,7 +474,18 @@ namespace DRustSystem.Modules.Locker
     public class StorageItem
     {
         public ushort itemID;
-        public uint instanceID;
+        public BarricadeDrop drop;
+        public UnityEngine.Vector3 pos;
+        public ELockType lockType;
+        public ELockItemType lockItemType;
+        public string code;
+        public List<ulong> players;
+    }
+
+    public class StorageItemTemp
+    {
+        public ushort itemID;
+        public uint tempID;
         public UnityEngine.Vector3 pos;
         public ELockType lockType;
         public ELockItemType lockItemType;

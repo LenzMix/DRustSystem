@@ -10,7 +10,9 @@ namespace DRustSystem.Helpers
     {
         public static string GetIcon(ushort id, string link)
         {
-            return "http://" + string.Format("{1}/{0}.png", (object)id, link);
+            string l = string.Format("{1}/{0}.png", (object)id, link);
+            //Console.WriteLine(l);
+            return l;
         }
     }
 }

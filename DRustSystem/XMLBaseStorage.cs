@@ -7,8 +7,10 @@ using System.Threading.Tasks;
 using System.Xml.Serialization;
 using DRustSystem.Modules.Building;
 using DRustSystem.Modules.Craft;
+using DRustSystem.Modules.Door;
 using DRustSystem.Modules.Kits;
 using DRustSystem.Modules.Locker;
+using DRustSystem.Modules.Loot;
 using DRustSystem.Modules.Recycle;
 using DRustSystem.Modules.Respawn;
 
@@ -273,7 +275,7 @@ namespace DRustSystem
                     new RecycleItem
                     {
                         id = 1,
-                        isAmountCheck = true,
+                        isAmountable = true,
                         isQualityCheck = true,
                         getItems = new List<ItemInfo>
                         {
@@ -721,6 +723,194 @@ namespace DRustSystem
             };
             xmlSerializer.Serialize((TextWriter)stringWriter, (object)o);
             File.WriteAllText("Plugins/DRustSystem/Buildings.xml", stringWriter.ToString());
+            return o;
+        }
+        public static LootConfig LoadLoot()
+        {
+            if (!File.Exists("Plugins/DRustSystem/Loots.xml"))
+                return CreateLoots();
+            return (LootConfig)new XmlSerializer(typeof(LootConfig)).Deserialize((TextReader)new StringReader(File.ReadAllText("Plugins/DRustSystem/Loots.xml")));
+        }
+
+        public static void SaveLoots(LootConfig kit)
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(LootConfig));
+            StringWriter stringWriter = new StringWriter();
+            LootConfig lootBox = kit;
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)lootBox);
+            File.WriteAllText("Plugins/DRustSystem/Loots.xml", stringWriter.ToString());
+        }
+
+        private static LootConfig CreateLoots()
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(LootConfig));
+            StringWriter stringWriter = new StringWriter();
+            LootConfig o = new LootConfig
+            {
+                resources = new List<ResourceDamager>
+                {
+                    new ResourceDamager
+                    {
+                        resourceID = 1,
+                        damages = new List<RDamage>
+                        {
+                            new RDamage
+                            {
+                                weapon = new List<ushort> {200,300},
+                                damage = 20,
+                                isResourcePerDamage = true,
+                                resourcePerDamage = new List<RandomNeed>
+                                {
+                                    new RandomNeed
+                                    {
+                                        id = 40402,
+                                        chance = 100,
+                                        count = 200,
+                                        isAmountable = true,
+                                        isRandomAmount = true,
+                                        maxAmount = 200,
+                                        minAmount = 100
+                                    }
+                                },
+                                resourcePerDestroy = new List<RandomNeed>
+                                {
+                                    new RandomNeed
+                                    {
+                                        id = 40402,
+                                        chance = 100,
+                                        count = 200,
+                                        isAmountable = true,
+                                        isRandomAmount = true,
+                                        maxAmount = 200,
+                                        minAmount = 100
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                resourcesMultiple = new List<ResourceMultiple>
+                {
+                    new ResourceMultiple
+                    {
+                        weapon = 100,
+                        multiple = 1.1f,
+                        permission = "drust.resource.vip"
+                    }
+                },
+                lootboxes = new List<LootBox>
+                {
+                    new LootBox
+                    {
+                        barricadeID = 1000,
+                        isNeedKey = true,
+                        keyID = 1234,
+                        isDestroyKey = true,
+                        isAmountableKey = true,
+                        reloadTimer = 3600,
+                        maxItems = 8,
+                        minItems = 2,
+                        items = new List<RandomNeed>
+                        {
+                            new RandomNeed
+                            {
+                                id = 40402,
+                                chance = 100,
+                                count = 200,
+                                isAmountable = true,
+                                isRandomAmount = true,
+                                maxAmount = 200,
+                                minAmount = 100
+                            }
+                        }
+                    }
+                }
+            };
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)o);
+            File.WriteAllText("Plugins/DRustSystem/Loots.xml", stringWriter.ToString());
+            return o;
+        }
+        public static DoorConfig LoadDoors()
+        {
+            if (!File.Exists("Plugins/DRustSystem/Doors.xml"))
+                return CreateDoors();
+            return (DoorConfig)new XmlSerializer(typeof(DoorConfig)).Deserialize((TextReader)new StringReader(File.ReadAllText("Plugins/DRustSystem/Doors.xml")));
+        }
+
+        public static void SaveDoors(DoorConfig kit)
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(DoorConfig));
+            StringWriter stringWriter = new StringWriter();
+            DoorConfig lootBox = kit;
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)lootBox);
+            File.WriteAllText("Plugins/DRustSystem/Doors.xml", stringWriter.ToString());
+        }
+
+        private static DoorConfig CreateDoors()
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(DoorConfig));
+            StringWriter stringWriter = new StringWriter();
+            DoorConfig o = new DoorConfig
+            {
+                doors = new List<DoorInfo>
+                {
+                    new DoorInfo
+                    {
+                        doorID = 1,
+                        isDestroyKey = true,
+                        isAmountableKey = true,
+                        isNeedKey = true,
+                        keyID = 1,
+                        reloadTimer = 3000,
+                    }
+                },
+                DoorBadEffect = 1000,
+                DoorGoodEffect = 1001
+            };
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)o);
+            File.WriteAllText("Plugins/DRustSystem/Doors.xml", stringWriter.ToString());
+            return o;
+        }
+
+        public static AmmoConfig LoadAmmos()
+        {
+            if (!File.Exists("Plugins/DRustSystem/Ammo.xml"))
+                return CreateAmmos();
+            return (AmmoConfig)new XmlSerializer(typeof(AmmoConfig)).Deserialize((TextReader)new StringReader(File.ReadAllText("Plugins/DRustSystem/Ammo.xml")));
+        }
+
+        public static void SaveAmmos(AmmoConfig kit)
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(AmmoConfig));
+            StringWriter stringWriter = new StringWriter();
+            AmmoConfig lootBox = kit;
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)lootBox);
+            File.WriteAllText("Plugins/DRustSystem/Ammo.xml", stringWriter.ToString());
+        }
+
+        private static AmmoConfig CreateAmmos()
+        {
+            XmlSerializer xmlSerializer = new XmlSerializer(typeof(AmmoConfig));
+            StringWriter stringWriter = new StringWriter();
+            AmmoConfig o = new AmmoConfig
+            {
+                UIID = 30012,
+                UIKey = 30011,
+                Weapons = new List<WeaponSetup>
+                {
+                    new WeaponSetup
+                    {
+                        weaponID = 363,
+                        maxAmmo = 30,
+                        ammoItems = new List<ushort>
+                        {
+                            1,2,3
+                        }
+                    }
+                }
+            };
+            xmlSerializer.Serialize((TextWriter)stringWriter, (object)o);
+            File.WriteAllText("Plugins/DRustSystem/Ammo.xml", stringWriter.ToString());
             return o;
         }
     }

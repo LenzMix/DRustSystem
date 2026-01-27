@@ -3,9 +3,11 @@ using DRustSystem.Modules.Announcer;
 using DRustSystem.Modules.Building;
 using DRustSystem.Modules.Craft;
 using DRustSystem.Modules.DeadPackModule;
+using DRustSystem.Modules.Door;
 using DRustSystem.Modules.HUD;
 using DRustSystem.Modules.Kits;
 using DRustSystem.Modules.Locker;
+using DRustSystem.Modules.Loot;
 using DRustSystem.Modules.Modifies;
 using DRustSystem.Modules.Recycle;
 using DRustSystem.Modules.Respawn;
@@ -39,6 +41,10 @@ namespace DRustSystem
         public SleeperModule sleepingModule = null;
         public CraftModule craftModule = null;
         public BuildingModule buildingModule = null;
+        public LootModule lootModule = null;
+        public DoorModule doorModule = null;
+        public HandsLimiter handsLimiter = null;
+        public AmmoModule ammoModule = null;
 
         public DatabaseStorage DatabaseStorage = null;
         public XMLBaseStorage XMLStorage = null;
@@ -81,9 +87,13 @@ namespace DRustSystem
             lockerModule = new LockerModule();
             recycleModule = new RecycleModule();
             hudModule = new HUDModule();
-            sleepingModule = new SleeperModule();
             craftModule = new CraftModule();
             buildingModule = new BuildingModule();
+            lootModule = new LootModule();
+            doorModule = new DoorModule();
+            sleepingModule = new SleeperModule();
+            handsLimiter = new HandsLimiter();
+            ammoModule = new AmmoModule();
 
             stackModule = new StackModule();
             Provider.maxPlayers = 200;
@@ -112,7 +122,7 @@ namespace DRustSystem
             lockerModule = null;
             recycleModule.OnDestroy();
             recycleModule = null;
-            hudModule.OnDestroy(); 
+            hudModule.OnDestroy();
             hudModule = null;
             sleepingModule.OnDestroy();
             sleepingModule = null;
@@ -120,6 +130,14 @@ namespace DRustSystem
             craftModule = null;
             buildingModule.OnDestroy();
             buildingModule = null;
+            lootModule.OnDestroy();
+            lootModule = null;
+            doorModule.OnDestroy();
+            doorModule = null;
+            handsLimiter.Shutdown();
+            handsLimiter = null;
+            ammoModule.UnloadModule();
+            ammoModule = null;
 
             stackModule.OnDestroy();
             stackModule = null;
@@ -140,7 +158,7 @@ namespace DRustSystem
 
         private void OnConnect(UnturnedPlayer player)
         {
-            Task.Run(() => DatabaseStorage.GetPlayerAsync(player.CSteamID.m_SteamID));
+            DatabaseStorage.GetPlayerAsync(player.CSteamID.m_SteamID);
         }
 
         internal void OnConnectFinish(ulong playerid, PlayerInfo p)
@@ -148,29 +166,35 @@ namespace DRustSystem
             UnturnedPlayer UP = UnturnedPlayer.FromCSteamID(new Steamworks.CSteamID(playerid));
             if (p == null)
             {
+                Console.WriteLine("Connect - Player not created");
                 UP.GetComponent<PlayerComponent>().firstJoin = DateTime.Now;
                 UP.GetComponent<PlayerComponent>().level = 1;
                 UP.GetComponent<PlayerComponent>().exp = 0;
                 UP.GetComponent<PlayerComponent>().money = 0;
                 UP.GetComponent<PlayerComponent>().isDead = false;
+                respawnModule.Modify(UP);
                 RespawnPlayerInfo.GetItems(UP);
                 DatabaseStorage.SavePlayerAsync(UP.CSteamID.m_SteamID);
+                return;
             }
-            else 
-            { 
-                UP.GetComponent<PlayerComponent>().firstJoin = p.startGame;
-                UP.GetComponent<PlayerComponent>().level = p.level;
-                UP.GetComponent<PlayerComponent>().exp = p.exp;
-                UP.GetComponent<PlayerComponent>().money = p.money;
-                UP.GetComponent<PlayerComponent>().isDead = p.isDead;
-                if (p.isDead || !sleepingModule.sleepers.Exists(x => x.playerid == UP.CSteamID.m_SteamID))
-                {
-                    sleepingModule.KillPlayer(UP);
-                }
-                if (sleepingModule.sleepers.Exists(x => x.playerid == UP.CSteamID.m_SteamID))
-                {
-                    sleepingModule.ConnectPlayer(UP);
-                }
+            UP.GetComponent<PlayerComponent>().firstJoin = p.startGame;
+            UP.GetComponent<PlayerComponent>().level = p.level;
+            UP.GetComponent<PlayerComponent>().exp = p.exp;
+            UP.GetComponent<PlayerComponent>().money = p.money;
+            UP.GetComponent<PlayerComponent>().isDead = p.isDead;
+            respawnModule.Modify(UP);
+            Console.WriteLine("Connect - Player exists");
+            Console.WriteLine($"Connect - Player exist: {UP.CSteamID.m_SteamID}");
+            if (!sleepingModule.sleepers.Exists(x => x.playerid == UP.CSteamID.m_SteamID))
+            {
+                Console.WriteLine("Connect - Player dead");
+                sleepingModule.KillPlayer(UP);
+            }
+            //if (sleepingModule.sleepers.Exists(x => x.playerid == UP.CSteamID.m_SteamID))
+            else
+            {
+                Console.WriteLine("Connect - Player not dead");
+                sleepingModule.ConnectPlayer(UP);
             }
         }
     }

@@ -187,7 +187,7 @@ namespace DRustSystem.Helpers
                 UP.Player.clothing.thirdClothes.glasses = inventory.glasses;
             try
             {
-                if ((int)UP.Player.life.health > (int)inventory.health)
+                /*if ((int)UP.Player.life.health > (int)inventory.health)
                     UP.Player.life.askDamage((byte)((uint)UP.Player.life.health - (uint)inventory.health), new Vector3(), EDeathCause.PUNCH, ELimb.SPINE, new CSteamID(), out EPlayerKill _);
                 else
                     UP.Player.life.askHeal((byte)((uint)inventory.health - (uint)UP.Player.life.health), true, true);
@@ -202,13 +202,13 @@ namespace DRustSystem.Helpers
                 if ((int)UP.Player.life.virus > (int)inventory.virus)
                     UP.Player.life.askInfect((byte)((uint)UP.Player.life.virus - (uint)inventory.virus));
                 else
-                    UP.Player.life.askDisinfect((byte)((uint)inventory.virus - (uint)UP.Player.life.virus));
+                    UP.Player.life.askDisinfect((byte)((uint)inventory.virus - (uint)UP.Player.life.virus));*/
             }
             catch
             {
             }
             foreach (InventoryHelper.InventoryItem inventoryItem in inventory.items)
-                if (inventoryItem.page < 7)
+                if (inventoryItem.page < 7 && inventoryItem.x != byte.MaxValue && inventoryItem.y != byte.MaxValue)
                     UP.Inventory.items[(int)inventoryItem.page].addItem(inventoryItem.x, inventoryItem.y, inventoryItem.rot, new Item(inventoryItem.id, inventoryItem.amount, inventoryItem.quality, inventoryItem.state));
                 else
                     if (!UP.Inventory.items[(int)inventoryItem.page].tryAddItem(new Item(inventoryItem.id, inventoryItem.amount, inventoryItem.quality, inventoryItem.state))) ItemManager.dropItem(new Item(inventoryItem.id, inventoryItem.amount, inventoryItem.quality, inventoryItem.state), UP.Position, false, true, true);

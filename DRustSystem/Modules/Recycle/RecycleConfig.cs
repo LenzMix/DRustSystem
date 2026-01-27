@@ -35,14 +35,14 @@ namespace DRustSystem.Modules.Recycle
     public class RecycleItem
     {
         public ushort id;
-        public bool isAmountCheck;
+        public bool isAmountable;
         public bool isQualityCheck;
         public List<ItemInfo> getItems;
     }
     public class OvenItem
     {
         public ushort id;
-        public bool isAmountCheck;
+        public bool isAmountable;
         public bool isQualityCheck;
         public float timePerReady;
         public List<ItemInfo> getItems;

@@ -23,6 +23,8 @@ namespace DRustSystem.Modules.Craft
     {
         public ushort id;
         public ushort learnedId;
+        public bool isWorkbench;
+        public bool isDestroyOnLearn;
         public List<Need> needs;
     }
 

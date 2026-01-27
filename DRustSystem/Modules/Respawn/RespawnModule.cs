@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -23,6 +24,7 @@ namespace DRustSystem.Modules.Respawn
         public RespawnConfig config = null;
         public List<BedPosition> BedPositions = null;
         public RespawnUIEffect uicontroller = null;
+        public Coroutine timerUpdater = null;
 
         public RespawnModule()
         {
@@ -38,13 +40,16 @@ namespace DRustSystem.Modules.Respawn
             EffectManager.onEffectButtonClicked += uicontroller.OnUI;
             EffectManager.onEffectTextCommitted += uicontroller.OnUIText;
             PlayerLife.onPlayerDied += OnDeath;
-            BedPositions = new List<BedPosition>();
+            BedPositions = LoadAllBed();
+            timerUpdater = Plugin.Instance.StartCoroutine(timerUpdate());
             Rocket.Core.Logging.Logger.Log("Respawn Subsystem loaded", ConsoleColor.Blue);
         }
 
         public void OnDestroy()
         {
             XMLBaseStorage.SaveRespawns(config);
+
+            Plugin.Instance.StopCoroutine(timerUpdater);
             Rocket.Unturned.U.Events.OnPlayerConnected -= OnConnect;
             Rocket.Unturned.U.Events.OnPlayerDisconnected -= OnDisconnect;
             BarricadeManager.onDeployBarricadeRequested -= OnDeploy;
@@ -53,10 +58,85 @@ namespace DRustSystem.Modules.Respawn
             UnturnedPlayerEvents.OnPlayerUpdateGesture -= OnGesture;
             EffectManager.onEffectButtonClicked -= uicontroller.OnUI;
             EffectManager.onEffectTextCommitted -= uicontroller.OnUIText;
+            BarricadeManager.onBarricadeSpawned -= OnSpawn;
             PlayerLife.onPlayerDied -= OnDeath;
             PlayerLife.OnRevived_Global -= OnRevive;
             uicontroller = null;
+
             Rocket.Core.Logging.Logger.Log("Respawn Subsystem unloaded", ConsoleColor.Blue);
+        }
+
+        private List<BedPosition> LoadAllBed()
+        {
+            List<BarricadeDrop> drops = GetBeds();
+            List<BedPosition> bp = new List<BedPosition>();
+            List<BedPosition> bpdb = Plugin.Instance.DatabaseStorage.GetBeds();
+            foreach (BarricadeDrop b in drops)
+            {
+                BedPosition bpget = bpdb.Find(x => x.instanceID == b.instanceID);
+                BedPosition bpnew = new BedPosition
+                {
+                    lastSpawnTime = DateTime.Now,
+                    bedID = b.asset.id,
+                    bedName = bpget == null ? b.asset.name : bpget.bedName,
+                    instanceID = b.instanceID,
+                    map_x = GetXBed(b.GetServersideData().point),
+                    map_y = GetYBed(b.GetServersideData().point),
+                    playerid = b.GetServersideData().owner
+                };
+                Plugin.Instance.DatabaseStorage.SaveBedAsync(bpnew);
+                bpdb.RemoveAll(x => x.instanceID == b.instanceID);
+                bp.Add(bpnew);
+            }
+            if (bpdb.Count > 0)
+                foreach (BedPosition b in bpdb)
+                    Plugin.Instance.DatabaseStorage.ClearBedAsync(b.instanceID);
+            Rocket.Core.Logging.Logger.Log("Loaded " + bp.Count() + " beds", ConsoleColor.Blue);
+
+            return bp;
+        }
+        public List<BarricadeDrop> GetBeds()
+        {
+            List<BarricadeDrop> drops = new List<BarricadeDrop>();
+            foreach (BarricadeRegion region in BarricadeManager.regions)
+            {
+                List<BarricadeDrop> regionDrops = region.drops.FindAll(x => x.interactable is InteractableBed);
+                drops.AddRange(regionDrops);
+            }
+            return drops;
+        }
+
+        public IEnumerator timerUpdate()
+        {
+            while (true)
+            {
+                foreach(SteamPlayer sp in Provider.clients.FindAll(x => x.player.GetComponent<RespawnComponent>().isDeadUI))
+                {
+                    Player player = sp.player;
+                    for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
+                    {
+                        BedPosition bed = player.GetComponent<RespawnComponent>().availableBeds[i];
+                        float getmin = RespawnPlayerInfo.GetMinBedReload(player);
+                        if ((bed.lastSpawnTime.AddSeconds(getmin) - DateTime.Now).TotalSeconds < -1) continue;
+                        if ((bed.lastSpawnTime.AddSeconds(getmin) - DateTime.Now).TotalSeconds <= 0)
+                        {
+                            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_icon_" + (i).ToString(), true);
+                            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_icon_" + (i).ToString(), false);
+                            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_button_" + (i).ToString(), true);
+                            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString(), true);
+                            EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_icon", IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+                            EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_text", bed.bedName);
+                        }
+                        else
+                        {
+                            int timeLast = Convert.ToInt32(((bed.lastSpawnTime.AddSeconds(Convert.ToSingle(getmin))) - DateTime.Now).TotalSeconds);
+                            EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_timer_" + (i).ToString(), timeLast + "с");
+                            EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_text", bed.bedName + " (" + timeLast + "с)");
+                        }
+                    }
+                }
+                yield return new WaitForSeconds(1f);
+            }
         }
 
         private void OnRevive(PlayerLife life)
@@ -76,7 +156,7 @@ namespace DRustSystem.Modules.Respawn
             Modify(player);
         }
 
-        private void Modify(UnturnedPlayer player)
+        public void Modify(UnturnedPlayer player)
         {
             byte x, y;
             RespawnPlayerInfo.GetBestPocket(player, out x, out y);
@@ -97,34 +177,27 @@ namespace DRustSystem.Modules.Respawn
             BarricadeDrop drop;
             Transform transform = RaycastHelper.GetBarricadeTransform(player.Player, out data, out drop);
             if (transform == null) return;
-            if (!BedPositions.Exists(x => x.bedPosition == data.point)) return;
-            BedPosition bp = BedPositions.Find(x => x.bedPosition == data.point);
+            if (!BedPositions.Exists(x => x.instanceID == drop.instanceID)) return;
+            BedPosition bp = BedPositions.Find(x => x.instanceID == drop.instanceID);
             OpenBedMenu(player, bp);
         }
 
         private void OpenBedMenu(UnturnedPlayer player, BedPosition bp)
         {
             if (config.BedUI <= 10) return;
-            player.GetComponent<RespawnComponent>().currentBedPosition = bp;
+            if (bp.playerid != player.CSteamID.m_SteamID) return;   
+            player.GetComponent<RespawnComponent>().currentBed = bp.instanceID;
+            player.GetComponent<RespawnComponent>().isBedUI = true;
             EffectManager.sendUIEffect(config.BedUI, config.BedUIKey, Provider.findTransportConnection(player.CSteamID), true);
             player.Player.setPluginWidgetFlag(EPluginWidgetFlags.Modal, true);
-            if (bp.isClaimed && bp.playerid == player.CSteamID.m_SteamID)
-            {
-                EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(player.CSteamID), true, "bed_unclaim", true);
-                EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(player.CSteamID), true, "bed_rename", true);
-                return;
-            }
-            if (!bp.isClaimed)
-            {
-                EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(player.CSteamID), true, "bed_claim", true);
-                return;
-            }
+            EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(player.CSteamID), true, "bed_circle", true);
             return;
         }
 
-        private void CloseBedMenu(UnturnedPlayer player)
+        public void CloseBedMenu(UnturnedPlayer player)
         {
-            player.GetComponent<RespawnComponent>().currentBedPosition = null;
+            player.GetComponent<RespawnComponent>().currentBed = uint.MaxValue;
+            player.GetComponent<RespawnComponent>().isBedUI = false;
             player.Player.setPluginWidgetFlag(EPluginWidgetFlags.Modal, false);
             EffectManager.askEffectClearByID(config.BedUI, Provider.findTransportConnection(player.CSteamID));
             return;
@@ -135,30 +208,11 @@ namespace DRustSystem.Modules.Respawn
             UnturnedPlayer unturnedPlayer = UnturnedPlayer.FromSteamPlayer(instigatorClient);
             if (barricade.asset.build != EBuild.BED) return;
             foreach (SteamPlayer sp in Provider.clients)
-                if (sp.player.GetComponent<RespawnComponent>().currentBedPosition == BedPositions.Find(x => x.bedPosition == barricade.GetServersideData().point)) CloseBedMenu(UnturnedPlayer.FromSteamPlayer(sp));
-            BedPositions.RemoveAll(x => x.bedPosition == barricade.GetServersideData().point);
+                if (sp.player.GetComponent<RespawnComponent>().currentBed == barricade.instanceID) CloseBedMenu(UnturnedPlayer.FromSteamPlayer(sp));
+            BedPositions.RemoveAll(x => x.instanceID == barricade.instanceID);
+            Plugin.Instance.DatabaseStorage.ClearBedAsync(barricade.instanceID);
             shouldAllow = true;
             return;
-        }
-
-        private void OnSpawn(BarricadeRegion region, BarricadeDrop drop)
-        {
-            BarricadeData data = drop.GetServersideData();
-            var p = PlayerTool.getPlayer(new CSteamID(data.owner));
-            if (!p) return;
-            if (!(drop.interactable is InteractableBed)) return;
-            BedPositions.Add(new BedPosition
-            {
-                bedID = drop.asset.id,
-                lastSpawnTime = DateTime.UtcNow,
-                bedName = drop.asset.itemName,
-                bedPosition = data.point,
-                isClaimed = p,
-                map_x = GetXBed(data.point),
-                map_y = GetYBed(data.point),
-                playerid = p ? data.owner : 0
-            });
-            if (p) ChatManager.serverSendMessage("Вы поставили спальник", Color.yellow, null, p.channel.owner, EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
         }
 
         private void OnDamage(CSteamID instigatorSteamID, Transform barricadeTransform, ref ushort pendingTotalDamage, ref bool shouldAllow, EDamageOrigin damageOrigin)
@@ -176,8 +230,9 @@ namespace DRustSystem.Modules.Respawn
             if ((int)data.barricade.health - (int)pendingTotalDamage <= 0)
             {
                 foreach (SteamPlayer sp in Provider.clients)
-                    if (sp.player.GetComponent<RespawnComponent>().currentBedPosition == BedPositions.Find(x => x.bedPosition == barricadeByRootTransform.GetServersideData().point)) CloseBedMenu(UnturnedPlayer.FromSteamPlayer(sp));
-                BedPositions.RemoveAll(x => x.bedPosition == data.point);
+                    if (sp.player.GetComponent<RespawnComponent>().currentBed == barricadeByRootTransform.instanceID) CloseBedMenu(UnturnedPlayer.FromSteamPlayer(sp));
+                BedPositions.RemoveAll(x => x.instanceID == barricadeByRootTransform.instanceID);
+                Plugin.Instance.DatabaseStorage.ClearBedAsync(barricadeByRootTransform.instanceID);
                 shouldAllow = true;
                 return;
             }
@@ -196,22 +251,62 @@ namespace DRustSystem.Modules.Respawn
                 return;
             }
             SteamPlayer sp = Provider.clients.Find(x => x.playerID.steamID.m_SteamID == nowOwner);
-            List<BedPosition> ownerBeds = BedPositions.FindAll(x => x.isClaimed && x.playerid == nowOwner);
+            List<BedPosition> ownerBeds = BedPositions.FindAll(x => x.playerid == nowOwner);
             int countNow = ownerBeds.Count;
             if (countNow >= config.maxHouseCount)
             {
-                ChatManager.serverSendMessage("Вы достигли максимального количества кроватей", Color.yellow, null, sp, EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
+                Plugin.Instance.hudModule.SendMessage(sp.player, "Вы достигли максимального количества кроватей");
                 shouldAllow = false;
                 return;
             }
-            if (ownerBeds.Exists(x => UnityEngine.Vector3.Distance(pos, x.bedPosition) <= config.minRadius))
+            List<BarricadeDrop> drops = GetBedsInRadius(point, config.minRadius);
+            if (drops.Count() > 0)
             {
-                ChatManager.serverSendMessage("Данная кровать находится слишком близко к одной из ваших кроватей", Color.yellow, null, sp, EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
+                Plugin.Instance.hudModule.SendMessage(sp.player, "Данная кровать находится слишком близко к одной из ваших кроватей");
                 shouldAllow = false;
                 return;
             }
-            shouldAllow = true;
             return;
+        }
+
+        private void OnSpawn(BarricadeRegion region, BarricadeDrop drop)
+        {
+            BarricadeData data = drop.GetServersideData();
+            var p = PlayerTool.getPlayer(new CSteamID(data.owner));
+            if (!p) return;
+            if (!(drop.interactable is InteractableBed)) return;
+            BedPosition bp = new BedPosition
+            {
+                bedID = drop.asset.id,
+                lastSpawnTime = DateTime.UtcNow,
+                bedName = drop.asset.itemName,
+                instanceID = drop.instanceID,
+                map_x = GetXBed(data.point),
+                map_y = GetYBed(data.point),
+                playerid = p ? data.owner : 0
+            };
+            BedPositions.Add(bp);
+            Plugin.Instance.DatabaseStorage.SaveBedAsync(bp);
+            if (p) Plugin.Instance.hudModule.SendMessage(p,"Вы поставили спальник");
+        }
+
+        public List<BarricadeDrop> GetBedsInRadius(UnityEngine.Vector3 point, float radius)
+        {
+            List<Transform> transforms = new List<Transform>();
+            List<RegionCoordinate> search = new List<RegionCoordinate>();
+            Regions.getRegionsInRadius(point, radius + 0.5f, search);
+            BarricadeManager.getBarricadesInRadius(point, radius, search, transforms);
+            List<BarricadeDrop> drops = new List<BarricadeDrop>();
+            foreach (Transform t in transforms)
+            {
+                BarricadeDrop drop = BarricadeManager.FindBarricadeByRootTransform(t);
+                if (!(drop.interactable is InteractableBed)) continue;
+                if (drop == null) continue;
+                //if (!config.barricadeItems.Exists(x => x.id == drop.asset.id)) continue;
+                drops.Add(drop);
+            }
+
+            return drops;
         }
 
         private string GetTime(float craftSeconds)
@@ -237,11 +332,12 @@ namespace DRustSystem.Modules.Respawn
             Console.WriteLine("DeadMenu - All UI Clear");
             player.setPluginWidgetFlag(EPluginWidgetFlags.ShowDeathMenu, false);
             player.setPluginWidgetFlag(EPluginWidgetFlags.Modal, true);
+            player.GetComponent<RespawnComponent>().isDeadUI = true;
             Console.WriteLine("DeadMenu - Set flag");
             string deadName = "МЁРТВ";
             string time = GetTime(Convert.ToSingle((DateTime.Now - player.GetComponent<RespawnComponent>().lastRestart).TotalSeconds));
             player.GetComponent<RespawnComponent>().lifeTime = 0;
-            if ((new System.Random()).Next(0, 100) == 69) deadName = "Потрачено, CJ...";
+            if ((new System.Random()).Next(0, 200) == 69) deadName = "Потрачено, CJ...";
             Console.WriteLine("DeadMenu - Finished with text");
             EffectManager.sendUIEffect(config.RespawnUI, config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true);
             EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_head_text", deadName);
@@ -274,74 +370,111 @@ namespace DRustSystem.Modules.Respawn
                 EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_head_info_weapon_text", wName);
                 EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_head_info_weapon_image", wImage);
             }
-            UnityEngine.Vector3 deadPos = player.transform.position;
-            int x = GetXBed(deadPos);
-            int y = GetYBed(deadPos);
-            Console.WriteLine("DeadMenu - Get dead pos X" + x + " Y" + y);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_icon", true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_icon_16", true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + x.ToString(), true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + y.ToString(), true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", false);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + x.ToString(), false);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + y.ToString(), false);
+            if (player.GetComponent<RespawnComponent>().rutileLoader != null) Plugin.Instance.StopCoroutine(player.GetComponent<RespawnComponent>().rutileLoader);
+            player.GetComponent<RespawnComponent>().rutileLoader = Plugin.Instance.StartCoroutine(LoadInfoMap(player));
             LoadInfo(player);
-            player.GetComponent<RespawnComponent>().isDeadUI = true;
         }
 
         private void ClearAllUI(PlayerLife sender)
         {
             if (sender.player.GetComponent<BuildComponent>().isUI) Plugin.Instance.buildingModule.CloseUI(sender.player);
             if (sender.player.GetComponent<LockerComponent>().isUI) Plugin.Instance.lockerModule.CloseUI(sender.player);
+            if (sender.player.GetComponent<CraftComponent>().isLearnTableUI) Plugin.Instance.craftModule.WorkBenchClose(sender.player);
+            if (sender.player.GetComponent<CraftComponent>().LearnStorage != null)
+            {
+                sender.player.GetComponent<CraftComponent>().LearnStorage = null;
+                sender.player.GetComponent<CraftComponent>().waitForClose = null;
+                EffectManager.askEffectClearByID(30002, Provider.findTransportConnection(sender.player.channel.owner.playerID.steamID));
+            }
             if (sender.player.GetComponent<UIComponent>().isUI) Plugin.Instance.craftModule.CloseUI(sender.player);
             //if (sender.player.GetComponent<RecycleComponent>().isStoring) ;
         }
 
+        public IEnumerator LoadInfoMap(Player player)
+        {
+            UnityEngine.Vector3 deadPos = player.transform.position;
+            int x = GetXBed(deadPos);
+            int y = GetYBed(deadPos);
+            Console.WriteLine("DeadMenu - Get dead pos X" + x + " Y" + y);
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", true);
+            yield return null;
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_icon", true);
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_icon_16", true);
+            yield return null;
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + x.ToString(), true);
+            yield return null;
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + y.ToString(), true);
+            yield return null;
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + x.ToString(), false);
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + y.ToString(), false);
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", false);
+            yield return new WaitForSeconds(0.01f);
+            for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
+            {
+                BedPosition bed = player.GetComponent<RespawnComponent>().availableBeds[i];
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i).ToString(), true);
+                yield return null;
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + bed.map_x.ToString(), true);
+                yield return null;
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + bed.map_y.ToString(), true);
+                yield return null;
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + bed.map_x.ToString(), false);
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + bed.map_y.ToString(), false);
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i).ToString(), false);
+                yield return null;
+            }
+            for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i).ToString(), true);
+            Console.WriteLine("DeadMenu - Dead Point open");
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", true);
+            yield break;
+        } 
+
         private void LoadInfo(Player player)
         {
-            player.GetComponent<RespawnComponent>().availableBeds = BedPositions.FindAll(xm => xm.playerid == player.channel.owner.playerID.steamID.m_SteamID && xm.isClaimed);
+            player.GetComponent<RespawnComponent>().availableBeds = BedPositions.FindAll(xm => xm.playerid == player.channel.owner.playerID.steamID.m_SteamID);
             float getmin = RespawnPlayerInfo.GetMinBedReload(player);
-            Console.WriteLine("DeadMenu - Get house");
+            Console.WriteLine("DeadMenu - Get house. House respawn: " + getmin.ToString());
             for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
             {
                 BedPosition bed = player.GetComponent<RespawnComponent>().availableBeds[i];
                 Console.WriteLine("DeadMenu - Bed" + i + " X" + bed.map_x + " Y" + bed.map_y);
-                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i+1).ToString(), true);
-                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i + 1).ToString(), true);
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString(), true);
+                /*EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i + 1).ToString(), true);
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + bed.map_x.ToString(), true);
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + bed.map_y.ToString(), true);
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "X" + bed.map_x.ToString(), false);
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "Y" + bed.map_y.ToString(), false);
-                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i + 1).ToString(), false);
-                    EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_item_icon_" + (i + 1).ToString(), IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                int timeLast = Convert.ToInt32((DateTime.Now - (bed.lastSpawnTime.AddSeconds(Convert.ToSingle(getmin)))).TotalSeconds);
-                if (timeLast <= 0)
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i + 1).ToString(), false);*/
+                EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_item_icon_" + (i).ToString(), IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+                
+                if (bed.lastSpawnTime.AddSeconds(Convert.ToSingle(getmin)) <= DateTime.Now)
                 {
                     Console.WriteLine("DeadMenu - House allow");
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_icon_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_icon_" + (i + 1).ToString(), false);
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_button_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString() + "_icon", IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString() + "_text", bed.bedName);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_icon_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_icon_" + (i).ToString(), false);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_button_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_icon", IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_text", bed.bedName);
                 }
                 else
                 {
+                    int timeLast = Convert.ToInt32(((bed.lastSpawnTime.AddSeconds(Convert.ToSingle(getmin))) - DateTime.Now).TotalSeconds);
                     Console.WriteLine("DeadMenu -  House disallow");
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_icon_" + (i + 1).ToString(), false);
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_icon_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_button_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_timer_" + (i + 1).ToString(), timeLast + "с");
-                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString(), true);
-                    EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString() + "_icon", IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i + 1).ToString() + "_text", bed.bedName + " (" + timeLast + "с)");
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_icon_" + (i).ToString(), false);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_icon_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "spawn_button_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "noneactive_timer_" + (i).ToString(), timeLast + "с");
+                    EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString(), true);
+                    EffectManager.sendUIEffectImageURL(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_icon", IconHelper.GetIcon(bed.bedID, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+                    EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_foot_house_" + (i).ToString() + "_text", bed.bedName + " (" + timeLast + "с)");
                 }
             }
-            for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
+            /*for (int i = 0; i < player.GetComponent<RespawnComponent>().availableBeds.Count; i++)
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_home_" + (i + 1).ToString(), true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", true);
-            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", false);
+            Console.WriteLine("DeadMenu - Dead Point open");
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "dead_map_point", true);*/
         }
 
         public void RespawnPlayer(UnturnedPlayer UP)
@@ -354,26 +487,45 @@ namespace DRustSystem.Modules.Respawn
             UP.GetComponent<RespawnComponent>().availableBeds = new List<BedPosition>();
             UP.GetComponent<RespawnComponent>().isDeadUI = false;
             RespawnPlayerInfo.GetItems(UP);
+            if (UP.GetComponent<RespawnComponent>().rutileLoader != null) 
+            { 
+                Plugin.Instance.StopCoroutine(UP.GetComponent<RespawnComponent>().rutileLoader);
+                UP.GetComponent<RespawnComponent>().rutileLoader = null;
+            }
         }
 
         internal void RespawnHomePlayer(UnturnedPlayer UP, BedPosition bp)
         {
             if (!UP.GetComponent<RespawnComponent>().isDeadUI) return;
-            if (!BedPositions.Exists(x => x.playerid == UP.CSteamID.m_SteamID && x.isClaimed && x.map_x == bp.map_x && x.map_y == bp.map_y))
+            if (!BedPositions.Exists(x => x.playerid == UP.CSteamID.m_SteamID && x.instanceID == bp.instanceID))
             {
                 EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error", true);
                 EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error_text", "Данная кровать повреждена или изчезла. Выберите другую");
+                return;
+            }
+            float getmin = RespawnPlayerInfo.GetMinBedReload(UP.Player);
+            if ((DateTime.Now - bp.lastSpawnTime.AddSeconds(getmin)).TotalSeconds < 0)
+            {
+                EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error", true);
+                EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error_text", "Данная кровать не готова для респавна");
                 return;
             }
             EffectManager.askEffectClearByID(config.RespawnUI, Provider.findTransportConnection(UP.CSteamID));
             UP.Player.setPluginWidgetFlag(EPluginWidgetFlags.Modal, false);
             UP.Player.life.ReceiveRespawnRequest(false);
             UP.Player.life.sendRespawn(false);
-            UnityEngine.Vector3 pos = bp.bedPosition;
-            pos.y += 2;
-            UP.Teleport(pos, 0f);
+            BarricadeDrop drop = RaycastHelper.GetBarricadeByInstanceID(bp.instanceID);
+            UnityEngine.Vector3 pos = drop.GetServersideData().point;
+            pos.y += 1;
+            UP.Player.teleportToLocation(pos, 0f);
             UP.GetComponent<RespawnComponent>().availableBeds = new List<BedPosition>();
             UP.GetComponent<RespawnComponent>().isDeadUI = false;
+            if (UP.GetComponent<RespawnComponent>().rutileLoader != null)
+            {
+                Plugin.Instance.StopCoroutine(UP.GetComponent<RespawnComponent>().rutileLoader);
+                UP.GetComponent<RespawnComponent>().rutileLoader = null;
+            }
+            bp.lastSpawnTime = DateTime.Now;
         }
 
         internal void SendReportMenu(UnturnedPlayer UP)
@@ -388,19 +540,44 @@ namespace DRustSystem.Modules.Respawn
             EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_head_report_window", false);
             foreach (SteamPlayer sp in Provider.clients)
             {
-                if (UnturnedPlayer.FromSteamPlayer(sp).HasPermission("admin.report")) continue;
+                if (!UnturnedPlayer.FromSteamPlayer(sp).HasPermission("admin.report") && !UnturnedPlayer.FromSteamPlayer(sp).IsAdmin) continue;
                 ChatManager.serverSendMessage("Игрок '" + UP.DisplayName + "' пожаловался на игрока '" + UP.GetComponent<RespawnComponent>().killerName + "'", Color.yellow, null, sp, EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
                 ChatManager.serverSendMessage("SteamID нарушителя: " + UP.GetComponent<RespawnComponent>().killerSteamID.ToString(), Color.yellow, null, sp, EChatMode.SAY, Plugin.Instance.Configuration.Instance.LinkImage, true);
             }
+            EffectManager.sendUIEffectVisibility(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error", true);
+            EffectManager.sendUIEffectText(config.RespawnUIKey, Provider.findTransportConnection(UP.CSteamID), true, "dead_error_text", "Жалоба отправлена!");
+        }
+
+        internal void CloseRename(UnturnedPlayer UP)
+        {
+            if (!UP.GetComponent<RespawnComponent>().isBedUI) return;
+            EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(UP.CSteamID), true, "bed_renaming", false);
+            CloseBedMenu(UP);
+        }
+
+        internal void StartRename(UnturnedPlayer UP)
+        {
+            if (!UP.GetComponent<RespawnComponent>().isBedUI) return;
+            BedPositions.Find(x => x.instanceID == UP.GetComponent<RespawnComponent>().currentBed).bedName = UP.GetComponent<RespawnComponent>().bedName;
+            Plugin.Instance.DatabaseStorage.SaveBedAsync(BedPositions.Find(x => x.instanceID == UP.GetComponent<RespawnComponent>().currentBed));
+            CloseBedMenu(UP);
+        }
+
+        internal void OpenRename(UnturnedPlayer UP)
+        {
+            if (!UP.GetComponent<RespawnComponent>().isBedUI) return;
+            UP.GetComponent<RespawnComponent>().bedName = "";
+            EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(UP.CSteamID), true, "bed_circle", false);
+            EffectManager.sendUIEffectVisibility(config.BedUIKey, Provider.findTransportConnection(UP.CSteamID), true, "bed_renaming", true);
         }
     }
 
     public class BedPosition
     {
         public ulong playerid;
-        public bool isClaimed;
+        public uint instanceID;
         public string bedName;
-        public UnityEngine.Vector3 bedPosition;
+        //public UnityEngine.Vector3 bedPosition;
         public ushort bedID;
         public DateTime lastSpawnTime;
         public int map_x;

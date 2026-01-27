@@ -20,12 +20,8 @@ namespace DRustSystem.Component
 
         internal void CloseUI()
         {
-            throw new NotImplementedException();
-        }
-
-        internal void LoadUI(EUIMenuClass className)
-        {
-            throw new NotImplementedException();
+            this.isUI = false;
+            this.mainMenuClass = EUIMenuClass.None;
         }
 
         public enum EUIMenuClass

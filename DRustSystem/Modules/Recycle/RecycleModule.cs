@@ -5,6 +5,7 @@ using DRustSystem.Modules.Locker;
 using Rocket.Unturned.Enumerations;
 using Rocket.Unturned.Events;
 using Rocket.Unturned.Player;
+using SDG.NetTransport;
 using SDG.Unturned;
 using Steamworks;
 using System;
@@ -34,6 +35,9 @@ namespace DRustSystem.Modules.Recycle
             BarricadeDrop.OnSalvageRequested_Global += OnSalvage;
             EffectManager.onEffectButtonClicked += uiEffect.OnUI;
             UnturnedPlayerEvents.OnPlayerInventoryRemoved += OnRemoveItem;
+            UnturnedPlayerEvents.OnPlayerInventoryAdded += OnStorageChanged;
+            UnturnedPlayerEvents.OnPlayerInventoryRemoved += OnStorageChanged;
+            //BarricadeManager.onOpenStorageRequested += OnStorage;
 
             //LoadAllInteractable();
             Rocket.Core.Logging.Logger.Log("Recycle Subsystem loaded", ConsoleColor.Blue);
@@ -47,6 +51,8 @@ namespace DRustSystem.Modules.Recycle
             BarricadeDrop.OnSalvageRequested_Global -= OnSalvage;
             EffectManager.onEffectButtonClicked -= uiEffect.OnUI;
             UnturnedPlayerEvents.OnPlayerInventoryRemoved -= OnRemoveItem;
+            UnturnedPlayerEvents.OnPlayerInventoryAdded -= OnStorageChanged;
+            UnturnedPlayerEvents.OnPlayerInventoryRemoved -= OnStorageChanged;
             foreach (OvenUse use in ovens)
             {
                 use.StopOven();
@@ -60,279 +66,204 @@ namespace DRustSystem.Modules.Recycle
             Rocket.Core.Logging.Logger.Log("Recycle Subsystem unloaded", ConsoleColor.Blue);
         }
 
+        private void OnStorageChanged(UnturnedPlayer player, InventoryGroup group, byte index, ItemJar jar)
+        {
+            var inv = player.Player.inventory;
+            if (!inv.isStoring || inv.storage == null) return;
+
+            var oven = ovens.FirstOrDefault(o => o.storage == inv.storage);
+            if (oven != null)
+            {
+                // просто пересчитываем общий запас топлива в ящике.
+                // UI обновит сама корутина раз в секунду.
+                oven.secondsReminedGasFull = oven.GetGasSeconds();
+                UpdateOvenUI(player.Player, oven, Provider.findTransportConnection(player.CSteamID));
+            }
+        }
+
+        private void OnStorage(CSteamID instigator, InteractableStorage storage, ref bool shouldAllow)
+        {
+            var p = PlayerTool.getPlayer(instigator);
+            if (!p) { shouldAllow = true; return; } // игрок мог уже дисконнектнуться
+
+            // Находим drop напрямую по transform коробки (без рейкаста)
+            var drop = BarricadeManager.FindBarricadeByRootTransform(storage.transform);
+            if (drop == null) { shouldAllow = true; return; }
+
+            OpenStoreUI(p, storage, drop);
+
+            // Разрешаем дефолтное открытие, вы поверх рисуете свой UI
+            shouldAllow = true;
+        }
+
         private void OnRemoveItem(UnturnedPlayer player, InventoryGroup inventoryGroup, byte inventoryIndex, ItemJar P)
         {
             /*if (!player.Inventory.isStoring) return;
             if (inventoryGroup != InventoryGroup.Storage) return;
             if (player.Inventory.storage)
-            if (ovens.Exists(x => x.storage.GetInstanceID() == player.Inventory.storage.GetInstanceID()))
-                ovens.Find(x => x.storage.GetInstanceID() == player.Inventory.storage.GetInstanceID()).StopOven();
-            if (recycles.Exists(x => x.storage.GetInstanceID() == player.Inventory.storage.GetInstanceID()))
-                recycles.Find(x => x.storage.GetInstanceID() == player.Inventory.storage.GetInstanceID()).StopRecycle();*/
+            if (ovens.Exists(x => x.storage == player.Inventory.storage))
+                ovens.Find(x => x.storage == player.Inventory.storage).StopOven();
+            if (recycles.Exists(x => x.storage == player.Inventory.storage))
+                recycles.Find(x => x.storage == player.Inventory.storage).StopRecycle();*/
         }
 
         private void OnSalvage(BarricadeDrop bd, SteamPlayer instigatorClient, ref bool shouldAllow)
         {
-            foreach (SteamPlayer sp in Provider.clients.FindAll(x => x.player.inventory.storage.GetInstanceID() == ((InteractableStorage)bd.interactable).GetInstanceID()))
+            bool isOven = ovens.Exists(x => x.instanceID == bd.instanceID);
+            bool isRecycle = recycles.Exists(x => x.instanceID == bd.instanceID);
+            if (!isOven && !isRecycle) return;
+
+            // закрываем инвентари и сразу чистим UI у всех зрителей
+            foreach (var sp in Provider.clients)
             {
-                sp.player.inventory.closeStorage();
+                var inv = sp.player.inventory;
+                if (inv.isStoring && inv.storage != null && inv.storage == (InteractableStorage)bd.interactable)
+                {
+                    inv.closeStorage();
+                    var conn = Provider.findTransportConnection(sp.playerID.steamID);
+                    EffectManager.askEffectClearByID(config.UIID, conn);
+                }
             }
-            if (ovens.Exists(x => x.instanceID == bd.instanceID))
+
+            if (isOven)
             {
-                OvenUse ou = ovens.Find(x => x.instanceID == bd.instanceID);
-                Plugin.Instance.StopCoroutine(ou.GasCounter);
-                Plugin.Instance.StopCoroutine(ou.ItemRemaker);
+                var ou = ovens.Find(x => x.instanceID == bd.instanceID);
+                ou.StopOven();                       // корректно останавливаем
                 ovens.RemoveAll(x => x.instanceID == bd.instanceID);
             }
-            if (recycles.Exists(x => x.instanceID == bd.instanceID))
+            if (isRecycle)
             {
-                RecycleUse ou = recycles.Find(x => x.instanceID == bd.instanceID);
-                Plugin.Instance.StopCoroutine(ou.ItemRemaker);
-                ovens.RemoveAll(x => x.instanceID == bd.instanceID);
+                var ru = recycles.Find(x => x.instanceID == bd.instanceID);
+                ru.StopRecycle();
+                recycles.RemoveAll(x => x.instanceID == bd.instanceID);
             }
         }
 
-        private void OnDamage(CSteamID instigatorSteamID, Transform barricadeTransform, ref ushort pendingTotalDamage, ref bool shouldAllow, EDamageOrigin damageOrigin)
+        private void OnDamage(CSteamID instigatorSteamID, Transform barricadeTransform,
+            ref ushort pendingTotalDamage, ref bool shouldAllow, EDamageOrigin damageOrigin)
         {
             BarricadeDrop bd = BarricadeManager.FindBarricadeByRootTransform(barricadeTransform);
-            if (config.RecycleID.Contains(bd.asset.id))
-            {
-                shouldAllow = false;
-                return;
-            }
+            if (!config.RecycleID.Contains(bd.asset.id)) return;
+
             ushort damage = pendingTotalDamage;
-            if (damage < bd.GetServersideData().barricade.health)
+            if (damage < bd.GetServersideData().barricade.health) return;
+
+            foreach (var sp in Provider.clients)
             {
-                return;
+                var inv = sp.player.inventory;
+                if (inv.isStoring && inv.storage != null && inv.storage == (InteractableStorage)bd.interactable)
+                {
+                    inv.closeStorage();
+                    var conn = Provider.findTransportConnection(sp.playerID.steamID);
+                    EffectManager.askEffectClearByID(config.UIID, conn);
+                }
             }
-            foreach (SteamPlayer sp in Provider.clients.FindAll(x => x.player.inventory.storage.GetInstanceID() == ((InteractableStorage)bd.interactable).GetInstanceID()))
-            {
-                sp.player.inventory.closeStorage();
-            }
+
             if (ovens.Exists(x => x.instanceID == bd.instanceID))
             {
-                OvenUse ou = ovens.Find(x => x.instanceID == bd.instanceID);
-                Plugin.Instance.StopCoroutine(ou.GasCounter);
-                Plugin.Instance.StopCoroutine(ou.ItemRemaker);
+                var ou = ovens.Find(x => x.instanceID == bd.instanceID);
+                ou.StopOven();
                 ovens.RemoveAll(x => x.instanceID == bd.instanceID);
             }
             if (recycles.Exists(x => x.instanceID == bd.instanceID))
             {
-                RecycleUse ou = recycles.Find(x => x.instanceID == bd.instanceID);
-                Plugin.Instance.StopCoroutine(ou.ItemRemaker);
-                ovens.RemoveAll(x => x.instanceID == bd.instanceID);
+                shouldAllow = false;
             }
         }
 
-        public void OpenStoreUI(Player player)
+        public void OpenStoreUI(Player player, InteractableStorage storage, BarricadeDrop drop)
         {
-            BarricadeData data;
-            BarricadeDrop drop;
-            Transform t = RaycastHelper.GetBarricadeTransform(player, out data, out drop);
-            InteractableStorage intst = player.inventory.storage;
-            if (t == null) return;
-            if (intst.GetInstanceID() != drop.interactable.GetInstanceID()) { 
-                player.GetComponent<RecycleComponent>().isStoring = true;
+            var data = drop.GetServersideData();
+
+            // пометка компонента (и убедитесь, что RecycleComponent точно висит на Player)
+            var comp = player.GetComponent<RecycleComponent>();
+            if (comp != null)
+            {
+                comp.isStoring = true;
+                comp.currentID = drop.asset.id;
+            }
+
+            // Печь
+            if (config.OvenID.Contains(drop.asset.id) || config.NFZID.Contains(drop.asset.id))
+            {
+                bool isNFZ = config.NFZID.Contains(drop.asset.id);
+
+                var ou = ovens.Find(x => x.instanceID == drop.instanceID);
+                if (ou == null)
+                {
+                    ou = new OvenUse
+                    {
+                        drop = drop,
+                        storage = storage,
+                        instanceID = drop.instanceID,
+                        secondsReminedGas = 0f,
+                        secondsReminedGasFull = 0f,
+                        secondsItemRemined = 0f,
+                        position = data.point,
+                        isNFZ = isNFZ
+                    };
+                    ou.secondsReminedGasFull = ou.GetGasSeconds();   // <-- ВАЖНО
+                    ovens.Add(ou);
+                }
+                OnOvenUIOpen(player, drop.instanceID);
                 return;
             }
-            if (config.OvenID.Contains(drop.asset.id))
-            {
-                if (!ovens.Exists(x => x.instanceID == drop.instanceID))
-                {
-                    OvenUse ou = new OvenUse
-                    {
-                        drop = drop,
-                        storage = intst,
-                        instanceID = drop.instanceID,
-                        secondsReminedGas = 0f,
-                        secondsReminedGasFull = 0f,
-                        secondsItemRemined = 0f,
-                        GasCounter = null,
-                        isActive = false,
-                        ItemRemaker = null,
-                        position = data.point,
-                        isNFZ = false,
-                    };
-                    ou.GetGasSeconds();
-                    ovens.Add(ou);
-                }
-                OnOvenUIOpen(player, drop.instanceID);
-            }
-            if (config.NFZID.Contains(drop.asset.id))
-            {
-                if (!ovens.Exists(x => x.instanceID == drop.instanceID))
-                {
-                    OvenUse ou = new OvenUse
-                    {
-                        drop = drop,
-                        storage = intst,
-                        instanceID = drop.instanceID,
-                        secondsReminedGas = 0f,
-                        secondsReminedGasFull = 0f,
-                        secondsItemRemined = 0f,
-                        GasCounter = null,
-                        isActive = false,
-                        ItemRemaker = null,
-                        position = data.point,
-                        isNFZ = true,
-                    };
-                    ou.GetGasSeconds();
-                    ovens.Add(ou);
-                }
-                OnOvenUIOpen(player, drop.instanceID);
-            }
+
+            // Переработчик
             if (config.RecycleID.Contains(drop.asset.id))
             {
-                if (!recycles.Exists(x => x.instanceID == drop.instanceID))
+                var ru = recycles.FirstOrDefault(x => x.instanceID == drop.instanceID);
+                if (ru == null)
                 {
-                    RecycleUse ru = new RecycleUse
+                    ru = new RecycleUse
                     {
                         drop = drop,
-                        storage = intst,
+                        storage = storage,
                         instanceID = drop.instanceID,
                         isActive = false,
-                        ItemRemaker = null,
                         secondsItemRemined = 0f,
                         position = data.point
                     };
                     recycles.Add(ru);
                 }
                 OnRecycleUIOpen(player, drop.instanceID);
+                return;
             }
+
+            // Ремонт
             if (config.RepairID.Contains(drop.asset.id))
             {
                 OnRepairUIOpen(player, drop.instanceID);
+                return;
             }
-            if (Plugin.Instance.craftModule != null && Plugin.Instance.craftModule.config.learnTables.Exists(x => x.id == drop.asset.id))
+        }
+        private void ClearUIForStorage(InteractableStorage storage)
+        {
+            foreach (var sp in Provider.clients)
             {
-                OnLearnUIOpen(player, drop.instanceID);
+                var inv = sp.player.inventory;
+                if (inv.isStoring && inv.storage == storage)
+                {
+                    var conn = Provider.findTransportConnection(sp.playerID.steamID);
+                    EffectManager.askEffectClearByID(config.UIID, conn);
+                }
             }
-            player.GetComponent<RecycleComponent>().isStoring = true;
-            player.GetComponent<RecycleComponent>().currentID = drop.asset.id;
-        } 
+        }
 
         public void OnRepairUIOpen(Player player, uint instanceID)
         {
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Ремонтный верстак");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Отремонтировать");
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
+            EffectManager.sendUIEffect(config.UIID, config.UIKey, conn, true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "recycle", true);
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_name", "Ремонтный верстак");
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_info", "");
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", false);
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_deactivate_text", "Недоступно");
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_activate_text", "Отремонтировать");
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", false);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", false);
             GetRepairCost(player);
-        }
-
-        public void OnLearnUIOpen(Player player, uint instanceID)
-        {
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Стол изучения");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Изучить");
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
-            GetLearnCost(player);
-        }
-
-        private void GetLearnCost(Player player)
-        {
-            List<Learn> learns = new List<Learn>();
-            if (!player.inventory.isStoring) return;
-            InteractableStorage storage = player.inventory.storage;
-            CraftComponent craftComponent = player.GetComponent<CraftComponent>();
-            foreach (Learn learn in Plugin.Instance.craftModule.config.learns)
-            {
-                if (NeedHelper.isNeedsExists(storage, learn.needs)) learns.Add(learn);
-            }
-            Learn currentLearn = learns.FindLast(x => craftComponent.learned.Contains(x.learnedId));
-            if (currentLearn == null)
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Стол изучения");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Изучить");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
-                craftComponent.lastItemLearnUI = 0;
-                return;
-            }
-            ItemAsset asset = (ItemAsset)Assets.find(EAssetType.ITEM, currentLearn.learnedId);
-
-            string text = asset.itemName + "\n";
-            text += NeedHelper.GetNeedText(currentLearn.needs);
-
-            if (currentLearn.id != craftComponent.lastItemLearnUI)
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Стол изучения");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", text);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Изучить");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", true);
-                EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", IconHelper.GetIcon(asset.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", IconHelper.GetIcon(asset.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                craftComponent.lastItemLearnUI = currentLearn.id;
-            }
-            GetLearnCost(player);
-        }
-
-        private void LearnCost(Player player)
-        {
-            List<Learn> learns = new List<Learn>();
-            if (!player.inventory.isStoring) return;
-            InteractableStorage storage = player.inventory.storage;
-            CraftComponent craftComponent = player.GetComponent<CraftComponent>();
-            foreach (Learn learn in Plugin.Instance.craftModule.config.learns)
-            {
-                if (NeedHelper.isNeedsExists(storage, learn.needs)) learns.Add(learn);
-            }
-            Learn currentLearn = learns.FindLast(x => craftComponent.learned.Contains(x.learnedId));
-            if (currentLearn == null)
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Стол изучения");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Изучить");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
-                craftComponent.lastItemLearnUI = 0;
-                return;
-            }
-            ItemAsset asset = (ItemAsset)Assets.find(EAssetType.ITEM, currentLearn.learnedId);
-
-            string text = asset.itemName + "\n";
-            text += NeedHelper.GetNeedText(currentLearn.needs);
-
-            if (currentLearn.id != craftComponent.lastItemLearnUI)
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Стол изучения");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", text);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_text", "Недоступно");
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_text", "Изучить");
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", true);
-                EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", IconHelper.GetIcon(asset.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", IconHelper.GetIcon(asset.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-                craftComponent.lastItemLearnUI = currentLearn.id;
-            }
-            GetLearnCost(player);
         }
 
         public void GetRepairCost(Player player)
@@ -348,13 +279,14 @@ namespace DRustSystem.Modules.Recycle
                 x = item.x; y = item.y;
                 break;
             }
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
             if (repair == null)
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "Выберите предмет для ремонта");
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", true);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", false);
+                EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_info", "Выберите предмет для ремонта");
             }
             float multipe = 1f;
             if (repair.isQualityUse)
@@ -382,66 +314,75 @@ namespace DRustSystem.Modules.Recycle
             }
             if (isAllow)
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", true);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", true);
             }
             else
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", true);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", false);
             }
 
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", true);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", true);
-            EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", IconHelper.GetIcon(repair.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
-            EffectManager.sendUIEffectImageURL(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", IconHelper.GetIcon(repair.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_info", "");
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", true);
+            EffectManager.sendUIEffectImageURL(config.UIKey, conn, true, "storage_deactivate_image", IconHelper.GetIcon(repair.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
+            EffectManager.sendUIEffectImageURL(config.UIKey, conn, true, "storage_activate_image", IconHelper.GetIcon(repair.id, Plugin.Instance.Configuration.Instance.LinkImageLoader));
         }
 
         public void OnRecycleUIOpen(Player player, uint instanceID)
         {
-            RecycleUse ou = recycles.Find(x => x.instanceID == instanceID);
+            var ou = recycles.Find(x => x.instanceID == instanceID);
             if (ou == null) return;
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Переработчик");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "");
+
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
+            EffectManager.sendUIEffect(config.UIID, config.UIKey, conn, true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "recycle", true);
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_name", "Переработчик");
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_info", "");
+
             if (ou.isActive)
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", true);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", false);
             }
             else
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", true);
             }
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", true);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", true);
+
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", true);
         }
+
 
         public void OnOvenUIOpen(Player player, uint instanceID)
         {
-            OvenUse ou = ovens.Find(x => x.instanceID == instanceID);
+            var ou = ovens.Find(x => x.instanceID == instanceID);
             if (ou == null) return;
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle", true);
-            if (!ou.isNFZ) 
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "Печь");
-            else
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_name", "НФЗ");
-            EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_info", "Печь будет гореть: " + GetTime(ou.secondsReminedGas + ou.secondsReminedGasFull));
-            if (ou.isActive)
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-            }
-            else
-            {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", false);
-            }
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", true);
-            EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", true);
 
+            // пересчитать «сколько гореть» по текущему содержимому
+            ou.secondsReminedGasFull = ou.GetGasSeconds();   // <-- ДОБАВИТЬ
+
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
+            EffectManager.sendUIEffect(config.UIID, config.UIKey, conn, true);
+
+            UpdateOvenUI(player, ou, conn);
+        }
+
+        public void UpdateOvenUI(Player player, OvenUse ou, ITransportConnection conn)
+        {
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "recycle", true);
+            EffectManager.sendUIEffectText(config.UIKey, conn, true, "storage_name", ou.isNFZ ? "НФЗ" : "Печь");
+            EffectManager.sendUIEffectText(
+                config.UIKey, conn, true, "storage_info",
+                "Печь будет гореть: " + GetTime(ou.secondsReminedGas + ou.secondsReminedGasFull)
+            );
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", ou.isActive);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", !ou.isActive);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", true);
+            EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", true);
         }
 
         public void StartRepair(Player player)
@@ -458,13 +399,14 @@ namespace DRustSystem.Modules.Recycle
                 x = item.x; y = item.y; rot = item.rot;
                 break;
             }
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
             if (repair == null)
             {
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate", true);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_deactivate_image", false);
-                EffectManager.sendUIEffectVisibility(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "storage_activate_image", false);
-                EffectManager.sendUIEffectText(config.UIKey, Provider.findTransportConnection(player.channel.owner.playerID.steamID), true, "recycle_timer", "Выберите предмет для ремонта");
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate", true);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_deactivate_image", false);
+                EffectManager.sendUIEffectVisibility(config.UIKey, conn, true, "storage_activate_image", false);
+                EffectManager.sendUIEffectText(config.UIKey, conn, true, "recycle_timer", "Выберите предмет для ремонта");
             }
             byte amount1 = player.inventory.storage.items.getItem(player.inventory.storage.items.getIndex(x, y)).item.amount;
             byte[] state1 = player.inventory.storage.items.getItem(player.inventory.storage.items.getIndex(x, y)).item.state;
@@ -533,29 +475,31 @@ namespace DRustSystem.Modules.Recycle
 
         internal void OnOFFButton(Player player)
         {
-            if (ovens.Exists(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()))
-                ovens.Find(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()).StopOven();
-            if (recycles.Exists(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()))
-                recycles.Find(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()).StopRecycle();
+            if (ovens.Exists(x => x.storage == player.inventory.storage))
+                ovens.Find(x => x.storage == player.inventory.storage).StopOven();
+
+            if (recycles.Exists(x => x.storage == player.inventory.storage))
+                recycles.Find(x => x.storage == player.inventory.storage).StopRecycle();
         }
 
         internal void OnONButton(Player player)
         {
-            if (ovens.Exists(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()))
-                ovens.Find(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()).StartOven();
-            if (recycles.Exists(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()))
-                recycles.Find(x => x.storage.GetInstanceID() == player.inventory.storage.GetInstanceID()).StartRecycle();
+            if (ovens.Exists(x => x.storage== player.inventory.storage))
+                ovens.Find(x => x.storage == player.inventory.storage).StartOven();
+            if (recycles.Exists(x => x.storage == player.inventory.storage))
+                recycles.Find(x => x.storage == player.inventory.storage).StartRecycle();
             if (config.RepairID.Contains(player.GetComponent<RecycleComponent>().currentID)) 
                 StartRepair(player);
         }
 
         internal void CloseStoreUI(Player player)
         {
-            RecycleComponent component = player.GetComponent<RecycleComponent>();
+            var component = player.GetComponent<RecycleComponent>();
             component.currentID = 0;
             component.isStoring = false;
 
-            player.GetComponent<CraftComponent>().lastItemLearnUI = 0;
+            var conn = Provider.findTransportConnection(player.channel.owner.playerID.steamID);
+            EffectManager.askEffectClearByID(config.UIID, conn);
         }
     }
 
@@ -574,190 +518,243 @@ namespace DRustSystem.Modules.Recycle
         public Coroutine ItemRemaker = null;
         public bool isNFZ = false;
 
+        private bool cancelRequested = false; // <<< добавили
+
         public void StartOven()
         {
             if (isActive) return;
+            cancelRequested = false;
+            isActive = true;
             GasCounter = Plugin.Instance.StartCoroutine(GasRutine());
             ItemRemaker = Plugin.Instance.StartCoroutine(OvenRutine());
-            isActive = true;
         }
 
         public void StopOven()
         {
-            if (!isActive) return;
-            Plugin.Instance.StopCoroutine(ItemRemaker);
-            Plugin.Instance.StopCoroutine(GasCounter);
-            ItemRemaker = null;
-            GasCounter = null;
+            // мягкая остановка корутин — без StopCoroutine(null)
+            if (!isActive && GasCounter == null && ItemRemaker == null) return;
+
+            cancelRequested = true;
             isActive = false;
-            foreach (SteamPlayer sp in Provider.clients)
-            {
-                if (sp.player.inventory.storage.GetInstanceID() != storage.GetInstanceID()) continue;
-                Plugin.Instance.recycleModule.OnOvenUIOpen(sp.player, instanceID);
-            }
+
+            foreach (var sp in Provider.clients)
+                if (sp.player.inventory.storage == storage)
+                    Plugin.Instance.recycleModule.UpdateOvenUI(sp.player, this, Provider.findTransportConnection(sp.playerID.steamID));
         }
 
+
+
+        // ─────────────────────────────────────────────────────────────
+        // OvenUse.OvenRutine — переплавка идёт только при горящем топливе
+        // ─────────────────────────────────────────────────────────────
         private IEnumerator OvenRutine()
         {
             InteractableStorage storage = this.storage;
-            bool isFull = false;
-            bool isAllow = true;
+
             foreach (SteamPlayer sp in Provider.clients)
-            {
-                if (sp.player.inventory.storage.GetInstanceID() != instanceID) continue;
-                Plugin.Instance.recycleModule.OnOvenUIOpen(sp.player, instanceID);
-            }
+                if (sp.player.inventory.storage == storage)
+                    Plugin.Instance.recycleModule.UpdateOvenUI(sp.player, this, Provider.findTransportConnection(sp.playerID.steamID));
+
             while (true)
             {
-                if (!isAllow || isFull)
+                if (cancelRequested) break;
+
+                // нет огня — ждём
+                if (secondsReminedGas <= 0f)
                 {
-                    StopOven();
-                    yield break;
+                    yield return new WaitForSeconds(1f);
+                    continue;
                 }
-                byte x = 0;
-                byte y = 0;
-                OvenItem recycle = null;
-                ItemJar jar = null;
-                foreach (ItemJar item in storage.items.items)
+
+                // вход
+                byte x = 0, y = 0;
+                OvenItem recipe = null; ItemJar inputJar = null;
+                foreach (ItemJar it in storage.items.items)
                 {
-                    if (isNFZ)
-                        recycle = Plugin.Instance.recycleModule.config.nfzItems.Find(x1 => x1.id == item.item.id);
-                    else
-                        recycle = Plugin.Instance.recycleModule.config.ovenItems.Find(x1 => x1.id == item.item.id);
-                    if (recycle == null) continue;
-                    x = item.x; y = item.y;
-                    jar = item;
-                    break;
+                    recipe = isNFZ
+                        ? Plugin.Instance.recycleModule.config.nfzItems.Find(r => r.id == it.item.id)
+                        : Plugin.Instance.recycleModule.config.ovenItems.Find(r => r.id == it.item.id);
+                    if (recipe == null) continue;
+                    x = it.x; y = it.y; inputJar = it; break;
                 }
-                if (recycle == null)
+
+                if (recipe == null) { yield return new WaitForSeconds(1f); continue; }
+
+                // время готовки: per-item или общий recycleTime
+                float cookTime = recipe.timePerReady > 0 ? recipe.timePerReady : Plugin.Instance.recycleModule.config.recycleTime;
+                yield return new WaitForSeconds(cookTime);
+                if (cancelRequested) break;
+
+                // есть ли куда положить результат?
+                bool hasFreeCell = storage.items.tryFindSpace(1, 1, out _, out _, out _);
+                bool canStackAnyOutput = recipe.getItems.Any(ii =>
                 {
-                    StopOven();
-                    yield break;
+                    var j = storage.items.items.FirstOrDefault(q => q.item.id == ii.id);
+                    if (j == null) return false;
+                    byte max = j.GetAsset().MaxAmountAsByte;
+                    return !ii.isAmountable || j.item.amount < max;
+                });
+                if (!hasFreeCell && !canStackAnyOutput) { yield return new WaitForSeconds(1f); continue; }
+
+                // множитель (качество)
+                float mult = 1f;
+                if (recipe.isQualityCheck)
+                {
+                    var it = storage.items.getItem(storage.items.getIndex(x, y));
+                    // у Item есть поле quality (0..100)
+                    byte q = it.item.quality;
+                    mult = Mathf.Clamp01(q / 100f);
                 }
-                yield return new WaitForSeconds(recycle.timePerReady);
-                ItemAsset asset = (ItemAsset)Assets.find(EAssetType.ITEM, jar.item.id);
-                if (!storage.items.tryFindSpace(asset.size_x, asset.size_y, out byte _, out byte _, out byte _))
+
+                // списываем РОВНО 1 ед. сырья
+                byte idx = storage.items.getIndex(x, y);
+                if (recipe.isAmountable)
                 {
-                    isAllow = true;
-                    foreach (ItemInfo ii in recycle.getItems)
+                    var jar = storage.items.getItem(idx);
+                    if (jar.item.amount > 1)
                     {
-                        if (!storage.items.items.Exists(l => l.item.amount >= l.GetAsset().MaxAmountAsByte && l.item.id == ii.id))
-                            isAllow = false;
-                        if (!isAllow) break;
+                        jar.item.amount -= 1;
+                        storage.items.updateAmount(idx, jar.item.amount); // ВАЖНО!
                     }
-                    if (!isAllow)
-                    {
-                        StopOven();
-                        yield break;
-                    }
-                    yield break;
+                    else storage.items.removeItem(idx);
                 }
-                float multipe = 1f;
-                if (recycle.isQualityCheck)
-                    multipe = (100f - Convert.ToSingle(storage.items.getItem(storage.items.getIndex(x, y)))) / 100f;
-                if (recycle.isAmountCheck)
+                else storage.items.removeItem(idx);
+
+                // выдаём результат со стакингом (и updateAmount для стаков)
+                foreach (ItemInfo i in recipe.getItems)
                 {
-                    if (storage.items.getItem(storage.items.getIndex(x, y)).item.amount > 1)
-                        storage.items.getItem(storage.items.getIndex(x, y)).item.amount -= 1;
-                    else
-                        storage.items.removeItem(storage.items.getIndex(x, y));
-                }
-                else
-                    storage.items.removeItem(storage.items.getIndex(x, y));
-                foreach (ItemInfo i in recycle.getItems)
-                {
-                    int rand = new System.Random().Next(0, 100);
-                    if (rand > i.chance) continue;
+                    if (UnityEngine.Random.Range(0, 100) > i.chance) continue;
+
                     if (i.isAmountable)
                     {
-                        int count = Convert.ToInt32(i.amountInt * multipe);
-                        foreach (ItemJar item in storage.items.items)
+                        int count = Mathf.Max(0, Mathf.FloorToInt(i.amountInt * mult));
+                        foreach (ItemJar j in storage.items.items)
                         {
-                            if (item.item.id != i.id) continue;
-                            int countavailable = Convert.ToInt32(item.GetAsset().MaxAmountAsByte - item.item.amount);
-                            if (countavailable >= count)
-                            {
-                                item.item.amount += Convert.ToByte(countavailable);
-                                count = 0;
-                            }
-                            else
-                            {
-                                item.item.amount = item.GetAsset().MaxAmountAsByte;
-                                count -= countavailable;
-                            }
-                            if (count > 0) break;
+                            if (j.item.id != i.id) continue;
+                            int free = j.GetAsset().MaxAmountAsByte - j.item.amount;
+                            if (free <= 0) continue;
+
+                            int add = Math.Min(free, count);
+                            j.item.amount += (byte)add;
+                            storage.items.updateAmount(storage.items.getIndex(j.x, j.y), j.item.amount); // ВАЖНО!
+                            count -= add;
+                            if (count == 0) break;
                         }
-                        if (count > 0)
-                            if (!storage.items.tryAddItem(new Item(i.id, Convert.ToByte(count), i.quality, i.state), true)) isFull = true;
+                        if (count > 0) storage.items.tryAddItem(new Item(i.id, (byte)count, i.quality, i.state), true);
                     }
                     else
-                        if (!storage.items.tryAddItem(new Item(i.id, Convert.ToByte(i.amountInt), i.quality, i.state), true)) isFull = true;
+                    {
+                        storage.items.tryAddItem(new Item(i.id, (byte)i.amountInt, i.quality, i.state), true);
+                    }
                 }
             }
+
+            ItemRemaker = null;
         }
 
+
+
+        // ───────────────────────────────────────────────────────────────────────────────
+        // OvenUse.GasRutine
+        // ───────────────────────────────────────────────────────────────────────────────
+        // ─────────────────────────────────────────────────────────────
+        // OvenUse.GasRutine — эффект только при горении; мягкое завершение
+        // ─────────────────────────────────────────────────────────────
         private IEnumerator GasRutine()
         {
             InteractableStorage storage = this.storage;
-            bool isFull = false;
-            isActive = true;
-            foreach (SteamPlayer sp in Provider.clients)
-            {
-                if (sp.player.inventory.storage.GetInstanceID() != instanceID) continue;
-                Plugin.Instance.recycleModule.OnOvenUIOpen(sp.player, instanceID);
-            }
+
             while (true)
             {
-                if (secondsReminedGas > 0)
+                if (cancelRequested) break;
+
+                if (secondsReminedGas > 0f)
                 {
                     if (isNFZ) EffectManager.sendEffect(Plugin.Instance.recycleModule.config.nfzEffect, 5, position);
                     else EffectManager.sendEffect(Plugin.Instance.recycleModule.config.ovenEffect, 5, position);
+
                     yield return new WaitForSeconds(1f);
-                    secondsReminedGas--;
-                    foreach (SteamPlayer sp in Provider.clients.FindAll(l => l.player.inventory.storage.GetInstanceID() == storage.GetInstanceID()))
-                        EffectManager.sendUIEffectText(Plugin.Instance.recycleModule.config.UIKey, Provider.findTransportConnection(sp.playerID.steamID), true, "storage_info", "Печь будет гореть: " + Plugin.Instance.recycleModule.GetTime(secondsReminedGas + secondsReminedGasFull));
+                    secondsReminedGas -= 1f;
+
+                    foreach (var sp in Provider.clients)
+                        if (sp.player.inventory.isStoring && sp.player.inventory.storage == storage)
+                            EffectManager.sendUIEffectText(
+                                Plugin.Instance.recycleModule.config.UIKey,
+                                Provider.findTransportConnection(sp.playerID.steamID),
+                                true,
+                                "storage_info",
+                                "Печь будет гореть: " + Plugin.Instance.recycleModule.GetTime(secondsReminedGas + secondsReminedGasFull));
+
+                    continue;
                 }
-                byte x = 0;
-                byte y = 0;
-                bool isAllow = true;
-                OvenGas recycle = null;
-                ItemJar jar = null;
-                foreach (ItemJar item in storage.items.items)
+
+                // берём новое топливо (ровно 1 ед.)
+                byte x = 0, y = 0; OvenGas gas = null; ItemJar jar = null;
+                foreach (ItemJar it in storage.items.items)
                 {
-                    if (isNFZ)
-                        recycle = Plugin.Instance.recycleModule.config.nfzGases.Find(x1 => x1.id == item.item.id);
-                    else
-                        recycle = Plugin.Instance.recycleModule.config.ovenGases.Find(x1 => x1.id == item.item.id);
-                    if (recycle == null) continue;
-                    x = item.x; y = item.y;
-                    jar = item;
-                    break;
+                    gas = isNFZ
+                        ? Plugin.Instance.recycleModule.config.nfzGases.Find(g => g.id == it.item.id)
+                        : Plugin.Instance.recycleModule.config.ovenGases.Find(g => g.id == it.item.id);
+                    if (gas == null) continue;
+                    x = it.x; y = it.y; jar = it; break;
                 }
-                if (recycle == null)
-                {
-                    StopOven();
-                    yield break;
-                }
-                if (jar == null)
-                {
-                    StopOven();
-                    yield break;
-                }
-                if (!recycle.isAmountable || jar.item.amount <= 1)
-                {
+
+                if (gas == null || jar == null) break;
+
+                // сжигаем ровно 1
+                if (!gas.isAmountable || jar.item.amount <= 1)
                     storage.items.removeItem(storage.items.getIndex(x, y));
-                }
                 else
                 {
                     jar.item.amount--;
-                    storage.items.updateAmount(storage.items.getIndex(x, y), jar.item.amount);
+                    storage.items.updateAmount(storage.items.getIndex(x, y), jar.item.amount); // ВАЖНО!
                 }
-                secondsReminedGas = recycle.timePerItem;
-                secondsReminedGasFull = GetGasSeconds();
-                foreach (SteamPlayer sp in Provider.clients.FindAll(l => l.player.inventory.storage.GetInstanceID() == storage.GetInstanceID()))
-                    EffectManager.sendUIEffectText(Plugin.Instance.recycleModule.config.UIKey, Provider.findTransportConnection(sp.playerID.steamID), true, "storage_info", "Печь будет гореть: " + Plugin.Instance.recycleModule.GetTime(secondsReminedGas + secondsReminedGasFull));
+
+                // ВЫДАЁМ дроп от топлива (gas.getItems)
+                if (gas.getItems != null && gas.getItems.Count > 0)
+                {
+                    foreach (var gi in gas.getItems)
+                    {
+                        if (UnityEngine.Random.Range(0, 100) > gi.chance) continue;
+
+                        if (gi.isAmountable)
+                        {
+                            int count = gi.amountInt;
+                            foreach (var j in storage.items.items)
+                            {
+                                if (j.item.id != gi.id) continue;
+                                int free = j.GetAsset().MaxAmountAsByte - j.item.amount;
+                                if (free <= 0) continue;
+
+                                int add = Math.Min(free, count);
+                                j.item.amount += (byte)add;
+                                storage.items.updateAmount(storage.items.getIndex(j.x, j.y), j.item.amount); // ВАЖНО!
+                                count -= add;
+                                if (count == 0) break;
+                            }
+                            if (count > 0)
+                                storage.items.tryAddItem(new Item(gi.id, (byte)count, gi.quality, gi.state), true);
+                        }
+                        else
+                        {
+                            storage.items.tryAddItem(new Item(gi.id, (byte)gi.amountInt, gi.quality, gi.state), true);
+                        }
+                    }
+                }
+
+                secondsReminedGas = gas.timePerItem;          // длительность текущей единицы топлива
+                secondsReminedGasFull = GetGasSeconds();      // запас в контейнере (без текущей)
             }
+
+            GasCounter = null;
+            isActive = false;
+
+            foreach (SteamPlayer sp in Provider.clients)
+                if (sp.player.inventory.storage == storage)
+                    Plugin.Instance.recycleModule.UpdateOvenUI(sp.player, this, Provider.findTransportConnection(sp.playerID.steamID));
         }
+
+
 
         internal float GetGasSeconds()
         {
@@ -803,7 +800,7 @@ namespace DRustSystem.Modules.Recycle
             isActive = false;
             foreach (SteamPlayer sp in Provider.clients)
             {
-                if (sp.player.inventory.storage.GetInstanceID() != storage.GetInstanceID()) continue;
+                if (sp.player.inventory.storage != storage) continue;
                 Plugin.Instance.recycleModule.OnRecycleUIOpen(sp.player, instanceID);
             }
         }
@@ -814,7 +811,7 @@ namespace DRustSystem.Modules.Recycle
             bool isAllow = true;
             foreach (SteamPlayer sp in Provider.clients)
             {
-                if (sp.player.inventory.storage.GetInstanceID() != storage.GetInstanceID()) continue;
+                if (sp.player.inventory.storage != storage) continue;
                 Plugin.Instance.recycleModule.OnRecycleUIOpen(sp.player, instanceID);
             }
             while (true)
@@ -861,8 +858,13 @@ namespace DRustSystem.Modules.Recycle
                 }
                 float multipe = 1f;
                 if (recycle.isQualityCheck)
-                    multipe = (100f - Convert.ToSingle(storage.items.getItem(storage.items.getIndex(x, y)))) / 100f;
-                if (recycle.isAmountCheck)
+                {
+                    var it = storage.items.getItem(storage.items.getIndex(x, y));
+                    byte q = it.item.quality;
+                    multipe = Mathf.Clamp01(q / 100f);
+                }
+
+                if (recycle.isAmountable) // было isAmountCheck
                 {
                     if (storage.items.getItem(storage.items.getIndex(x, y)).item.amount > 1)
                         storage.items.getItem(storage.items.getIndex(x, y)).item.amount -= 1;
@@ -870,35 +872,41 @@ namespace DRustSystem.Modules.Recycle
                         storage.items.removeItem(storage.items.getIndex(x, y));
                 }
                 else
+                {
                     storage.items.removeItem(storage.items.getIndex(x, y));
+                }
+
                 foreach (ItemInfo i in recycle.getItems)
                 {
                     int rand = new System.Random().Next(0, 100);
                     if (rand > i.chance) continue;
+
                     if (i.isAmountable)
                     {
                         int count = Convert.ToInt32(i.amountInt * multipe);
-                        foreach (ItemJar item in storage.items.items)
+                        foreach (ItemJar it in storage.items.items)
                         {
-                            if (item.item.id != i.id) continue;
-                            int countavailable = Convert.ToInt32(item.GetAsset().MaxAmountAsByte - item.item.amount);
-                            if (countavailable >= count)
+                            if (it.item.id != i.id) continue;
+                            int free = it.GetAsset().MaxAmountAsByte - it.item.amount;
+
+                            if (free >= count)
                             {
-                                item.item.amount += Convert.ToByte(countavailable);
+                                it.item.amount += (byte)count; // было += countavailable
                                 count = 0;
                             }
                             else
                             {
-                                item.item.amount = item.GetAsset().MaxAmountAsByte;
-                                count -= countavailable;
+                                it.item.amount = it.GetAsset().MaxAmountAsByte;
+                                count -= free;
                             }
-                            if (count > 0) break;
+                            if (count == 0) break;
                         }
-                        if (count > 0)
-                            if (!storage.items.tryAddItem(new Item(i.id, Convert.ToByte(count), i.quality, i.state), true)) isFull = true;
+                        if (count > 0) storage.items.tryAddItem(new Item(i.id, (byte)count, i.quality, i.state), true);
                     }
                     else
-                        if (!storage.items.tryAddItem(new Item(i.id, Convert.ToByte(i.amountInt), i.quality, i.state), true)) isFull = true;
+                    {
+                        storage.items.tryAddItem(new Item(i.id, (byte)i.amountInt, i.quality, i.state), true);
+                    }
                 }
             }
         }

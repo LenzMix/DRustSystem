@@ -13,11 +13,11 @@ namespace DRustSystem.Modules.Recycle
         internal void OnUI(Player player, string buttonName)
         {
             if (!player.GetComponent<RecycleComponent>().isStoring) return;
-            if (buttonName == "recycle_on")
+            if (buttonName == "storage_activate")
             {
                 Plugin.Instance.recycleModule.OnONButton(player);
             }
-            if (buttonName == "recycle_off")
+            if (buttonName == "storage_deactivate")
             {
                 Plugin.Instance.recycleModule.OnOFFButton(player);
             }

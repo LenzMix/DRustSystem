@@ -13,7 +13,6 @@ namespace DRustSystem.Component
     internal class RespawnComponent : UnturnedPlayerComponent
     {
         public DeadPosition deadPosition;
-        public BedPosition currentBedPosition;
         public List<BedPosition> availableBeds;
 
         public bool isDeadUI;
@@ -22,15 +21,17 @@ namespace DRustSystem.Component
         public ulong killerSteamID;
         public float lifeTime;
         public DateTime lastRestart;
+        public Coroutine rutileLoader;
 
         public string killerReportText;
+        public string bedName;
 
         public bool isBedUI;
+        public uint currentBed;
 
         protected override void Load()
         {
             this.deadPosition = null;
-            this.currentBedPosition = null;
             this.availableBeds = new List<BedPosition>();
             this.lastRestart = DateTime.Now;
 
@@ -38,11 +39,14 @@ namespace DRustSystem.Component
             this.killerName = string.Empty;
             this.killerWeapon = string.Empty;
             this.killerSteamID = 0;
+            this.rutileLoader = null;
 
             this.killerReportText = "";
+            this.bedName = "";
             this.lifeTime = 0;
 
             this.isBedUI = false;
+            this.currentBed = uint.MaxValue;
         }
     }
 

@@ -12,6 +12,9 @@ namespace DRustSystem.Component
         public DateTime lastJump;
         public long level;
         public long exp;
+        public bool wasGrounded = true;            // предыдущее состояние "на земле"
+        public bool jumpCooldownPending = false;   // ждём приземления, чтобы начать КД
+        public DateTime jumpCooldownUntil = DateTime.MinValue; // активный КД до...
         public long money;
         public DateTime firstJoin;
         public bool isDead;
@@ -30,6 +33,7 @@ namespace DRustSystem.Component
             firstJoin = DateTime.Now;
             isDead = false;
             isAdminMode = false;
+            jumpCooldownUntil = DateTime.MinValue;
 
             isInventoryUI = false;
             stack = new EStackSet();

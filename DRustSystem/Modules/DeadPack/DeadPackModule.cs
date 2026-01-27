@@ -13,6 +13,7 @@ using System.Collections;
 using DRustSystem.Component;
 using Steamworks;
 using System.Numerics;
+using UnityEngine.UIElements;
 
 namespace DRustSystem.Modules.DeadPackModule
 {
@@ -59,12 +60,14 @@ namespace DRustSystem.Modules.DeadPackModule
         {
             var p = PlayerTool.getPlayer(instigator);
             if (!p) return;
+            if (p.inventory.isStoring && p.inventory.storage == storage)
+                return;
             BarricadeData data;
             BarricadeDrop drop;
             Transform t = RaycastHelper.GetBarricadeTransform(p, out data, out drop);
             if (t == null) return;
             if (drop.asset.id != Plugin.Instance.Configuration.Instance.DeadPackID) return;
-            DeadPack dp = Packs.Find(x => x.position == data.point);
+            DeadPack dp = Packs.Find(x => x.storage == storage);
             if (dp == null) return;
             shouldAllow = false;
             p.inventory.openStorage(dp.storage);
@@ -140,6 +143,8 @@ namespace DRustSystem.Modules.DeadPackModule
             if (drop.asset.id != Plugin.Instance.Configuration.Instance.DeadPackID) return;
             DeadPack dp = Packs.Find(x => x.position == data.point);
             if (dp == null) return;
+            if (player.Player.inventory.isStoring && player.Player.inventory.storage == dp.storage)
+                return;
             if (dp.storage.items.items.Count <= 0) return;
             player.Inventory.openStorage(dp.storage);
         }
@@ -148,6 +153,19 @@ namespace DRustSystem.Modules.DeadPackModule
         {
             InventoryHelper.ListInventory ListItems = InventoryHelper.GetItems(player);
             InventoryHelper.ClearItems(player);
+
+            List<Item> items = new List<Item>();
+            if (ListItems.shirt > 0) items.Add(new Item(ListItems.shirt, 1, ListItems.shirtQuality, ListItems.shirtState));
+            if (ListItems.pants > 0) items.Add(new Item(ListItems.pants, 1, ListItems.pantsQuality, ListItems.pantsState));
+            if (ListItems.vest > 0) items.Add(new Item(ListItems.vest, 1, ListItems.vestQuality, ListItems.vestState));
+            if (ListItems.backpack > 0) items.Add(new Item(ListItems.backpack, 1, ListItems.backpackQuality, ListItems.backpackState));
+            if (ListItems.mask > 0) items.Add(new Item(ListItems.mask, 1, ListItems.maskQuality, ListItems.maskState));
+            if (ListItems.hat > 0) items.Add(new Item(ListItems.hat, 1, ListItems.hatQuality, ListItems.hatState));
+            if (ListItems.glasses > 0) items.Add(new Item(ListItems.glasses, 1, ListItems.glassesQuality, ListItems.glassesState));
+            foreach (InventoryHelper.InventoryItem item in ListItems.items.FindAll(x => x.page > 1))
+                items.Add(new Item(item.id, item.amount, item.quality, item.state));
+
+            if (items.Count() <= 0) ;
 
             ItemBarricadeAsset asset = (ItemBarricadeAsset)Assets.find(EAssetType.ITEM, Plugin.Instance.Configuration.Instance.DeadPackID);
             Barricade barricade = new Barricade(asset, asset.health, asset.getState());
@@ -159,51 +177,99 @@ namespace DRustSystem.Modules.DeadPackModule
             BarricadeManager.tryGetRegion(transform, out num2, out num1, out plant, out BarricadeRegion _);
             BarricadeData serversideData2 = barricadeByRootTransform2.GetServersideData();
 
-            InteractableStorage storage = (InteractableStorage)barricadeByRootTransform2.interactable;
-            Items items = new Items(PlayerInventory.STORAGE);
-            items.resize((byte)10, (byte)250);
-            typeof(InteractableStorage).GetField("_items", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue((object)storage, items);
+            var storage = (InteractableStorage)barricadeByRootTransform2.interactable;
 
-            if (ListItems.shirt > 0) storage.items.tryAddItem(new Item(ListItems.shirt, 1, ListItems.shirtQuality, ListItems.shirtState));
-            if (ListItems.pants > 0) storage.items.tryAddItem(new Item(ListItems.pants, 1, ListItems.pantsQuality, ListItems.pantsState));
-            if (ListItems.vest > 0) storage.items.tryAddItem(new Item(ListItems.vest, 1, ListItems.vestQuality, ListItems.vestState));
-            if (ListItems.backpack > 0) storage.items.tryAddItem(new Item(ListItems.backpack, 1, ListItems.backpackQuality, ListItems.backpackState));
-            if (ListItems.mask > 0) storage.items.tryAddItem(new Item(ListItems.mask, 1, ListItems.maskQuality, ListItems.maskState));
-            if (ListItems.hat > 0) storage.items.tryAddItem(new Item(ListItems.hat, 1, ListItems.hatQuality, ListItems.hatState));
-            if (ListItems.glasses > 0) storage.items.tryAddItem(new Item(ListItems.glasses, 1, ListItems.glassesQuality, ListItems.glassesState));
-            foreach (InventoryHelper.InventoryItem item in ListItems.items)
-                storage.items.tryAddItem(new Item(item.id, item.amount, item.quality, item.state));
+            // 1) просто ресайзим
+            storage.items.resize(12, 40);
 
-            if (storage.items.items.Count <= 0) return;
+            // 2) Добавляем вещи
+            foreach (Item item in items)
+                if (!storage.items.tryAddItem(item))
+                    ItemManager.dropItem(item, player.Position, false, true, false);
+
+            // 3) (опционально) уведомить об изменениях, если версия API требует:
+            // storage.items.onItemsResized?.Invoke();
 
             DeadPack dp = new DeadPack { 
                 position = serversideData2.point,
                 storage = storage,
                 deadTime = DateTime.Now,
                 playerName = player.DisplayName,
-                steamid = player.CSteamID.m_SteamID
+                steamid = player.CSteamID.m_SteamID,
+                dropInstance = barricadeByRootTransform2.instanceID
             };
 
             Packs.Add(dp);
         }
 
-        public void DestroyAllDeadPack()
+        /*public void DestroyAllDeadPack()
         {
             List<Transform> result = new List<Transform>();
-            BarricadeManager.getBarricadesInRadius(new UnityEngine.Vector3(0, 0, 0), float.MaxValue, result);
+            List<RegionCoordinate> search = new List<RegionCoordinate>();
+            Regions.getRegionsInRadius(new UnityEngine.Vector3(0, 0, 0), float.MaxValue, search);
+            BarricadeManager.getBarricadesInRadius(new UnityEngine.Vector3(0, 0, 0), float.MaxValue, search, result);
             foreach (Transform bt in result)
             {
-                Transform barricadeTransform = RaycastHelper.GetBarricadeTransform(bt.position);
-                if (barricadeTransform == null) continue;
-                BarricadeDrop bdrop = BarricadeManager.FindBarricadeByRootTransform(barricadeTransform);
+                BarricadeDrop bdrop = BarricadeManager.FindBarricadeByRootTransform(bt);
                 byte x;
                 byte y;
                 ushort plant;
-                BarricadeManager.tryGetRegion(barricadeTransform, out x, out y, out plant, out BarricadeRegion _);
+                BarricadeManager.tryGetRegion(bt, out x, out y, out plant, out BarricadeRegion _);
                 BarricadeData bdata = bdrop.GetServersideData();
                 if (bdrop.asset.id != Plugin.Instance.Configuration.Instance.DeadPackID) continue;
                 BarricadeManager.destroyBarricade(bdrop, x, y, plant);
             }
+        }*/
+
+        public void DestroyAllDeadPack()
+        {
+            int removed = 0;
+
+            foreach (var region in BarricadeManager.regions)
+            {
+                // Копию списка, чтобы безопасно модифицировать по ходу
+                var drops = region.drops.ToList();
+
+                foreach (var drop in drops)
+                {
+                    if (drop == null) continue;
+                    if (drop.asset == null) continue;
+
+                    if (drop.asset.id != Plugin.Instance.Configuration.Instance.DeadPackID)
+                        continue;
+
+                    try
+                    {
+                        // Закрыть всем открытое хранилище этого дропа (на всякий случай)
+                        var storage = drop.interactable as InteractableStorage;
+                        if (storage != null)
+                        {
+                            foreach (var sp in Provider.clients)
+                            {
+                                if (sp.player.inventory.isStoring &&
+                                    sp.player.inventory.storage != null &&
+                                    sp.player.inventory.storage.GetInstanceID() == storage.GetInstanceID())
+                                {
+                                    sp.player.inventory.closeStorage();
+                                }
+                            }
+                        }
+
+                        // Уничтожить баррикаду
+                        Transform t = drop.model.transform;
+                        byte x, y; ushort plant; BarricadeRegion reg;
+                        BarricadeManager.tryGetRegion(t, out x, out y, out plant, out reg);
+                        BarricadeManager.destroyBarricade(drop, x, y, plant);
+                        removed++;
+                    }
+                    catch (Exception e)
+                    {
+                        Rocket.Core.Logging.Logger.Log($"[DeadPack] Destroy failed: {e}");
+                    }
+                }
+            }
+
+            Rocket.Core.Logging.Logger.Log($"[DeadPack] Cleaned {removed} deadpacks on startup.");
         }
     }
 
@@ -214,5 +280,6 @@ namespace DRustSystem.Modules.DeadPackModule
         public UnityEngine.Vector3 position = UnityEngine.Vector3.zero;
         public InteractableStorage storage = null;
         public DateTime deadTime = DateTime.Now;
+        public uint dropInstance;
     }
 }

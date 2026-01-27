@@ -22,10 +22,16 @@ namespace DRustSystem.Component
         public int selectedCount;
         public int selectedItem;
         public int craftLevel;
-        public ushort lastItemLearnUI;
         public craftType type;
-        public bool isLearnUI;
-        
+        public bool isLearnTableUI;
+        public ushort lastItemLearnTableUI;
+        public InteractableStorage LearnStorage;
+        public Coroutine waitForClose;
+
+        public ushort lastCraftedItem = ushort.MaxValue;
+        public string lastCraftedItemName = string.Empty;
+        public float fullSecond = 0;
+
 
         protected override void Load()
         {
@@ -41,8 +47,14 @@ namespace DRustSystem.Component
             selectedItem = -1;
             type = craftType.build;
 
-            isLearnUI = false;
-            lastItemLearnUI = 0;
+            isLearnTableUI = false;
+            lastItemLearnTableUI = 0;
+            LearnStorage = null;
+            waitForClose = null;
+
+            lastCraftedItem = ushort.MaxValue;
+            lastCraftedItemName = string.Empty;
+            fullSecond = 0;
         }
 
         public class Crafting

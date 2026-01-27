@@ -80,55 +80,55 @@ namespace DRustSystem.Component
                 {
                     hk_id = 0,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_1_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_1_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = true
                 },
                 new HotKeySimple
                 {
                     hk_id = 1,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_2_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_2_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = true
                 },
                 new HotKeySimple
                 {
                     hk_id = 2,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_3_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_3_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = false
                 },
                 new HotKeySimple
                 {
                     hk_id = 3,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_4_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_4_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = true
                 },
                 new HotKeySimple
                 {
                     hk_id = 4,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_5_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_5_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = true
                 },
                 new HotKeySimple
                 {
                     hk_id = 5,
                     id = 0,
-                    x = 0,
-                    y = 0,
-                    amount = 0,
-                    quality = new ProgressBar("hud_hotkey_6_bar", Plugin.Instance.hudModule.UIKey, (byte)100)
+                    amount = "",
+                    imagelink = "",
+                    quality = new ProgressBar("hud_hotkey_6_bar", Plugin.Instance.hudModule.UIKey, (byte)100),
+                    isWaitForEdit = true
                 }
             };
         }
@@ -138,11 +138,9 @@ namespace DRustSystem.Component
     {
         public int hk_id = 0;
         public ushort id = 0;
-        public byte x = 0;
-        public byte y = 0;
-        public byte page = 0;
         public ProgressBar quality = null;
-        public byte amount = 0;
+        public string amount = "";
+        public string imagelink = "";
         public bool isWaitForEdit = false;
     }
 
